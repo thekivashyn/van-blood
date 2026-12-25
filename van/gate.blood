@@ -1,0 +1,250 @@
+namespace van
+// The first screen. A code opens the app: typed, pasted, or picked up from the clipboard by itself.
+struct Gate {
+    cells: Vec<u64>
+    at: u64 = 0                   // the cell with the caret, or CODE_SIZE behind the last one
+    mood: i32 = 0                 // 0 waiting, 1 something is wrong, 2 right
+    say: str = ""
+    since: u64 = 0                // when the mood changed, in milliseconds
+    lit: bool = true              // the caret blinks
+    glanced: str = ""             // what the clipboard had the last time
+    change: bool = false          // asked for from inside the app, so there is a way back
+    songs: bool = false           // there are words to take along without a code
+}
+fn milli() -> u64 needs { std.sys.Clock } { std.sys.Clock.now()/1000000 }
+// The date where the computer is, as days since 1970. Clock.now() only counts from when Windows started.
+fn today() -> u64 needs { std.sys.Clock } {
+    let t=std.sys.Clock.wall()
+    let here=try { std.time.local(t)? } catch { std.sys.IoError { .. } => std.time.utc(t) }
+    std.num.max(std.time.days_from_civil(here.date),0).to_u64()
+}
+fn feel(mut g:Gate,mood:i32,say:str) needs { std.sys.Clock } {
+    g.mood=mood
+    g.say=say.clone()
+    g.since=milli()
+}
+
+// ---- What is known about the code ------------------------------------------
+fn open_codes() -> Vec<u8> needs { Win } {
+    let none:[u8; 0]=[]
+    let raw=Vec.filled(Win.codes(mut none),0u8)
+    let size=raw.len()
+    let _=Win.codes(mut raw.slice_mut(0,size))
+    move raw
+}
+fn try_cells(table:Vec<u8>,cells:Vec<u64>) -> Verdict needs { Win } {
+    if !well_formed(cells) { return Verdict {kind:TYPO} }
+    let proof=Vec.filled(8,0u8)
+    let used=Win.prove(code_text(cells),mut proof.slice_mut(0,8))
+    proof.truncate(used)
+    judge(table,cells,proof)
+}
+fn read_license(base:str) -> License needs { std.sys.Fs,std.sys.Clock } {
+    let path=std.path.join(base,"license.json")
+    if !(std.sys.Fs.exists(path) ?? false) { return License {} }
+    std.json.decode<License>(read_patiently(path) ?? "") ?? License {}
+}
+// When this fails the app opens all the same, and asks for the code again next time.
+fn write_license(base:str,l:License) needs { Win } { Win.keep(CODE_FILE,0,std.path.join(base,"license.json"),"",std.json.encode(l)) }
+// The code that was entered some other day.
+fn standing(table:Vec<u8>,l:License,day:u64) -> Verdict needs { Win } {
+    let v=try_cells(table,find_code(l.code))
+    if v.kind==RIGHT_CODE && v.days>0 && days_left(v,l.since,day)==0 { return Verdict {kind:OVER,number:v.number,days:v.days} }
+    v
+}
+fn complaint(v:Verdict,old:bool) -> str {
+    if v.kind==OVER { "${v.days} ngày dùng thử đã hết. Nhập mã để viết tiếp, bài của bạn vẫn còn nguyên." }
+    else if v.kind==BLOCKED { if old { "Mã đang dùng đã bị khóa. Hãy xin mã khác, bài của bạn vẫn còn nguyên." } else { "Mã này đã bị khóa. Hãy xin mã khác." } }
+    else if v.kind==UNKNOWN { if old { "Bản VẦN này cũ hơn mã của bạn. Hãy lên bản mới nhất." } else { "Bản VẦN này chưa biết mã đó. Dò lại từng ô, hoặc lên bản mới nhất." } }
+    else if v.kind==TYPO { "Có ký tự bị nhầm. Dò lại từng ô nhé." }
+    else { "Mã không đúng. Dò lại từng ô, hoặc xin lại mã." }
+}
+
+// ---- Keys and buttons ------------------------------------------------------
+fn missing(g:Gate) -> u64 {
+    let n=0u64
+    for v in g.cells { if v==EMPTY { n+=1 } }
+    n
+}
+fn clear_cells(mut g:Gate) {
+    for v in mut g.cells { v=EMPTY }
+    g.at=0
+}
+fn put_symbol(mut g:Gate,c:u32) needs { std.sys.Clock } {
+    let v=symbol_of(c)
+    if v==EMPTY {
+        if in_word(c) {
+            let s=""
+            std.text.push_scalar(mut s,c)
+            feel(mut g,1,"Mã không bao giờ có “${std.text.upper(s)}”. Xem lại ký tự này nhé.")
+        }
+        return
+    }
+    // Behind a complete code that did not work a new one begins.
+    if g.at>=CODE_SIZE { clear_cells(mut g) }
+    g.cells[g.at]=v
+    g.at+=1
+    if g.mood==1 || !g.say.is_empty() { feel(mut g,0,"") }
+}
+fn step_back(mut g:Gate) needs { std.sys.Clock } {
+    if g.at==0 { return }
+    g.at-=1
+    g.cells[g.at]=EMPTY
+    if g.mood==1 { feel(mut g,0,"") }
+}
+fn enter_code(mut g:Gate,table:Vec<u8>,mut l:License) -> Verdict needs { Win,std.sys.Clock } {
+    let v=activate(mut l,code_text(g.cells),try_cells(table,g.cells),today())
+    if v.kind!=RIGHT_CODE { feel(mut g,1,complaint(v,false)) }
+    else { feel(mut g,2,if v.days>0 { "Đúng mã. Bạn dùng thử được ${days_left(v,l.since,l.seen)} ngày." } else { "Đúng mã. Vào viết thôi!" }) }
+    v
+}
+// A right code on the clipboard needs no click at all. Anything else there is none of our business.
+fn glance(mut g:Gate,table:Vec<u8>,l:License) -> bool needs { Win,std.sys.Clock } {
+    let text=read_control(R_CLIP)
+    if text==g.glanced { return false }
+    g.glanced=move text
+    let cells=find_code(g.glanced)
+    if !well_formed(cells) || code_text(cells)==l.code { return false }
+    let copy=l.clone()
+    if activate(mut copy,code_text(cells),try_cells(table,cells),today()).kind!=RIGHT_CODE { return false }
+    g.cells=move cells
+    g.at=CODE_SIZE
+    true
+}
+fn paste_code(mut g:Gate) -> bool needs { Win,std.sys.Clock } {
+    let cells=find_code(read_control(R_CLIP))
+    if cells.is_empty() { feel(mut g,1,"Phần vừa chép không có mã. Chép tin nhắn có mã, rồi bấm lại."); return false }
+    g.cells=move cells
+    g.at=CODE_SIZE
+    true
+}
+fn any_words(lib:Library) -> bool {
+    let first=demo()
+    for s in lib.songs { if !s.lyrics.trim().is_empty() && s.lyrics!=first.songs[0].lyrics { return true } }
+    false
+}
+// Nobody is locked out of the own words.
+fn save_words_of(lib:Library,mut g:Gate) needs { Win,std.sys.Clock } {
+    if Win.dialog(1,"Lời viết trong VẦN.txt")==0 { return }
+    let out=""
+    for s in lib.songs {
+        if s.lyrics.trim().is_empty() { continue }
+        out.push("===== ${display(s)} =====\r\n\r\n${tidy(s.lyrics).replace("\n","\r\n")}\r\n\r\n\r\n")
+    }
+    if write_out(read_control(R_PATH),out) { feel(mut g,0,"Đã lưu lời của mọi bài.") }
+    else { feel(mut g,1,"Không ghi được tệp. Chọn thư mục khác rồi thử lại.") }
+}
+// Asks until there is a right code. Nothing comes back when the window closes, and a verdict that is
+// not RIGHT_CODE when the old code stays.
+fn ask_code(base:str,lib:Library,table:Vec<u8>,mut l:License,change:bool,say:str) -> Option<Verdict> needs { Win,std.sys.Clock } {
+    let g=Gate {cells:Vec.filled(CODE_SIZE,EMPTY),say:say.clone(),change,songs:!change && any_words(lib)}
+    if !say.is_empty() { g.mood=1 }
+    let found=Verdict {kind:TYPO}
+    Win.toast(0,0,"")
+    Win.mode(2)
+    hide_fields(true)
+    let ready=glance(mut g,table,l)
+    while true {
+        if ready || (g.mood==0 && missing(g)==0) {
+            ready=false
+            found=enter_code(mut g,table,mut l)
+            if found.kind==RIGHT_CODE { write_license(base,l) }
+        }
+        let age=milli()-g.since
+        if g.mood==2 && age>1300 { break }
+        draw_gate(g,age)
+        let id=Win.event(if g.mood==2 || (g.mood==1 && age<400) { 0 } else { 530 })
+        if id==CLOSED { return .None }
+        if g.mood==2 { continue }
+        if id==TICK { g.lit= !g.lit; continue }
+        if id==FRAME { continue }
+        g.lit=true
+        if id>TYPED { put_symbol(mut g,(id-TYPED).to_u32()) }
+        else if id==UNTAP { step_back(mut g) }
+        else if id==KEY_DELETE { if g.at<CODE_SIZE { let k=g.at; g.cells[k]=EMPTY } }
+        else if id==KEY_LEFT { if g.at>0 { g.at-=1 } }
+        else if id==KEY_RIGHT { if g.at<CODE_SIZE { g.at+=1 } }
+        else if id==KEY_HOME { g.at=0 }
+        else if id==KEY_END { g.at=CODE_SIZE }
+        else if id>=CELLS && id<CELLS+16 { g.at=(id-CELLS).to_u64() }
+        else if id==PASTE { ready=paste_code(mut g) }
+        else if id==GLANCE { ready=glance(mut g,table,l) }
+        else if id==CLEAR_CODE { clear_cells(mut g); feel(mut g,0,"") }
+        else if id==TAP { let n=missing(g); if n>0 { feel(mut g,1,"Còn thiếu $n ký tự.") } else { ready=true } }
+        else if id==ASK_CODE { Win.browse(CONTACT_LINK) }
+        else if id==SAVE_WORDS { save_words_of(lib,mut g) }
+        else if id==GET_NEWER { Win.browse(RELEASES) }
+        else if id==RENEW { let _=Win.update(5,""); return .None }
+        else if id==BACK && change { return .Some(Verdict {kind:TYPO}) }
+        else if id>RIGHT { Win.menu(Win.metric(2),Win.metric(10),0,menu_row(PASTE,"\u{e77f}","Dán mã","Ctrl + V")) }
+    }
+    .Some(found)
+}
+
+// ---- Drawing ---------------------------------------------------------------
+fn cell_left(i:i32) -> i32 { i*43+i/4*16 }
+const CELLS_WIDE:i32 = 731
+fn draw_gate(g:Gate,age:u64) needs { Win } {
+    let w=Win.metric(0)
+    let h=Win.metric(1)
+    let mid=w/2
+    let y=std.num.max(58,(h-560)/2)
+    Win.begin()
+    Win.box(0,0,w,h,0,INK,0)
+    Win.box(0,0,w,1,0,0x24262e,0)
+    window_buttons(w)
+    // One bar for every symbol. They stand up as the code fills, and dance when it is right.
+    let tall=[16i32,30,22,42,28,56,38,68,60,42,66,34,50,26,34,18]
+    if g.mood==2 { Win.halo(mid-80,y+39,160,2,1,80,0,GOLD,70) }
+    for i in 0..16i32 {
+        let on=g.cells[i.to_u64()]<EMPTY
+        let d=std.num.max(6,tall[i.to_u64()]*Win.ease(16+i,if on { 100 } else { 0 })/100)
+        if g.mood==2 {
+            let p=((age/3).to_i32()+i*31)%200
+            d=std.num.max(6,d*(45+(if p<100 { p } else { 200-p })*55/100)/100)
+        }
+        let x=mid-111+i*14
+        if on { Win.fill(x,y+40-d/2,8,d,4,0xffe487,0xffbe35,0,0) } else { Win.fill(x,y+40-d/2,8,d,4,0x3a3d48,0x2c2f38,0,0) }
+    }
+    Win.text(mid-200,y+80,400,68,46,LOGO,WHITE,1,"VẦN")
+    Win.text(mid-300,y+146,600,26,15,REGULAR,MUTED,1,"Viết lời, tìm vần, thu thử ngay trên beat")
+    let top=y+196
+    let wide=CELLS_WIDE+64
+    card(mid-wide/2,top,wide,226)
+    Win.text(mid-300,top+20,600,30,18,SEMIBOLD,WHITE,1,if g.change { "Nhập mã khác" } else { "Nhập mã để bắt đầu" })
+    if g.change { ghost(BACK,mid+wide/2-48,top+12,36,36,PAPER,MUTED,"\u{e711}",13) }
+    let shake=if g.mood==1 && age<360 { [0i32,-9,8,-6,5,-3,2,0][age/45] } else { 0 }
+    let left=mid-CELLS_WIDE/2+shake
+    for i in 0..16i32 {
+        let k=i.to_u64()
+        let x=left+cell_left(i)
+        let here=k==g.at && g.mood!=2
+        let edge=if g.mood==2 { MINT } else if here { GOLD } else if g.mood==1 && missing(g)==0 { RED } else { Win.glow(CELLS+i,0x343743,0x5b6070) }
+        Win.frame(x,top+64,38,50,9,edge,INK,INK,CELLS+i)
+        Win.text(x,top+64,38,50,23,SEMIBOLD+STEADY,if g.mood==2 { MINT } else { WHITE },1,symbol_text(g.cells[k]))
+        if here && g.lit && g.cells[k]==EMPTY { Win.box(x+18,top+78,2,22,1,GOLD,0) }
+        if i%4==3 && i<15 { Win.box(x+43,top+88,11,2,1,0x4a4e5b,0) }
+    }
+    let say=if g.say.is_empty() { "Mã có 16 ký tự. Gõ tay cũng được, chữ hoa chữ thường như nhau." } else { g.say.clone() }
+    Win.text(mid-wide/2+20,top+122,wide-40,26,14,if g.mood==0 { REGULAR } else { MEDIUM },if g.mood==1 { RED } else if g.mood==2 { MINT } else { FAINT },1,say)
+    if g.mood!=2 {
+        let some=missing(g)<CODE_SIZE
+        let x=if some { mid-126 } else { mid-70 }
+        Win.box(x,top+164,140,42,11,Win.glow(PASTE,GOLD,0xffe28c),PASTE)
+        Win.text(x+26,top+164,20,42,15,ICONS,INK,1,"\u{e77f}")
+        Win.text(x+56,top+164,80,42,15,SEMIBOLD,INK,0,"Dán mã")
+        if some { btn(CLEAR_CODE,x+150,top+164,102,42,TILE,WHITE,"Xóa hết",SEMIBOLD,14) }
+    }
+    if CONTACT.is_empty() || CONTACT_LINK.is_empty() { Win.text(mid-300,top+246,600,26,14,REGULAR,MUTED,1,"Chưa có mã? Nhắn người đã gửi VẦN cho bạn để nhận.") }
+    else {
+        let ask=Win.measure(14,REGULAR,"Chưa có mã?")
+        let say_=Win.measure(14,SEMIBOLD,CONTACT)+32
+        let x=mid-(ask+10+say_)/2
+        Win.text(x,top+246,ask+4,34,14,REGULAR,MUTED,0,"Chưa có mã?")
+        btn(ASK_CODE,x+ask+10,top+246,say_,34,TILE,GOLD,CONTACT,SEMIBOLD,14)
+    }
+    if g.songs { btn(SAVE_WORDS,mid-95,top+292,190,34,INK,FAINT,"Lấy lời các bài ra tệp",MEDIUM,13) }
+    Win.text(w-170,h-36,150,24,12,REGULAR,0x4d515e,2,"VẦN $VERSION")
+    newer_corner(w,h)
+    Win.end()
+}

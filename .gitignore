@@ -1,0 +1,20 @@
+# Secret, and only on the computer of the owner: the list of activation codes and the key that signs new versions.
+codes/
+# Tools, results and tests
+.tools/
+release/
+qa-data/
+__pycache__/
+*.exe
+*.lnk
+*.pdb
+*.ilk
+*.log
+*.png
+!screen-*.png
+# What belongs to this computer
+CLAUDE.local.md
+.claude/
+# Word lists of early versions, GPL. VẦN does not use them any more.
+vi.dic
+LICENSE-dictionary-vi

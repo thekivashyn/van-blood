@@ -1,0 +1,15 @@
+NGUỒN VÀ GIẤY PHÉP
+
+VẦN dùng những thứ sau đây của người khác. Cảm ơn họ.
+
+Phông chữ Be Vietnam Pro
+  Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro)
+  SIL Open Font License 1.1, xem "Be Vietnam Pro, OFL.txt".
+
+Blood, ngôn ngữ và thư viện dùng để viết VẦN
+  Copyright (c) 2026 Anomaly, giấy phép MIT, xem thư mục Blood.
+
+Kho vần
+  Là tác phẩm phái sinh từ Wiktionary, FrequencyWords, Wikisource, Wikiquote và OpenSubtitles,
+  phát hành theo giấy phép CC BY-SA 4.0. Nguồn, tác giả và toàn bộ kho ở dạng đọc được nằm trong
+  "Kho van.txt". Ai cũng được dùng lại kho này theo giấy phép đó.

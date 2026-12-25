@@ -1,0 +1,688 @@
+namespace van
+
+// Autosave waits for a pause in typing. After a failed save it tries again, less and less often.
+fn save_wait(a:Studio) -> i32 needs { std.sys.Clock } {
+    let age=std.num.min((std.sys.Clock.now()-a.save_at)/1000000,10000)
+    (if a.misses>0 { std.num.min(3000,100*a.misses*a.misses) } else { 400 })-age.to_i32()
+}
+const UNSAVED:str = "Chưa lưu được, VẦN vẫn đang thử lại\tXuất lời ra tệp\t$TXT"
+fn sooner(x:i32,y:i32) -> i32 { if x<0 { y } else { std.num.min(x,y) } }
+// 0 asks for a frame at every screen refresh, -1 lets the window rest until input.
+fn rest(a:Studio) -> i32 needs { std.sys.Clock } {
+    if a.playing || a.recording || a.hearing>=0 { return 0 }
+    let wait= -1i32
+    if a.dirty && !a.saving { wait=std.num.max(1,save_wait(a)) }     // the end of a save is an event
+    if a.look_at>0 { wait=sooner(wait,std.num.max(1,look_wait(a))) }
+    if a.tapping { wait=sooner(wait,400) }
+    wait
+}
+
+// ---- Menus of the player ---------------------------------------------------
+fn loop_menu(a:Studio) needs { Win } {
+    let i=song(a)
+    let known=bar_length(a.lib.songs[i])>0.0
+    let rows=menu_title(if known { "Lặp từ ô nhịp đang phát" } else { "Lặp từ chỗ đang phát" })
+    for k in 0..3i32 {
+        let n=[4i32,8,16][k.to_u64()]
+        rows.push(menu_row(LOOP_BARS+k,"\u{e8ee}",if known { "$n ô nhịp" } else { "${n*2} giây" },""))
+    }
+    let p=part_at(a,now_at(a))
+    if p>=0 && !a.score.parts[p.to_u64()].name.is_empty() { rows.push(menu_row(LOOP_PART,"\u{e8fd}","Cả đoạn ${a.score.parts[p.to_u64()].name}","")) }
+    rows.push(menu_row(LOOP_ALL,if a.lib.songs[i].repeat { "\u{e73e}" } else { "\u{e8d6}" },"Cả beat",""))
+    rows.push(MENU_LINE)
+    let r=loop_range(a)
+    if r.end>0 { rows.push(menu_row(LOOP_SWITCH,if r.on { "\u{e769}" } else { "\u{e768}" },if r.on { "Tạm tắt lặp" } else { "Bật lại lặp" },"Ctrl + L")) }
+    if r.end>0 || a.lib.songs[i].repeat { rows.push(menu_row(NO_LOOP,"\u{e711}","Bỏ lặp","")) }
+    else { rows.push(menu_title("Hoặc kéo ngang trên sóng nhạc")) }
+    drop_menu(LOOP_MENU,rows)
+}
+fn tempo_menu(a:Studio) needs { Win } {
+    let i=song(a)
+    let bpm=a.lib.songs[i].bpm
+    let rows=menu_title(if bpm>0 { "Nhịp ${bpm_text(bpm)}, mỗi ô 4 phách" } else { "Chưa biết nhịp của beat" })
+    if bpm>0 {
+        rows.push(menu_row(TWICE,"\u{e74a}","Nhanh gấp đôi",bpm_text(bpm*2)))
+        rows.push(menu_row(HALVED,"\u{e74b}","Chậm một nửa",bpm_text(bpm/2)))
+        rows.push(menu_row(FASTER,"\u{e710}","Tăng 1",""))
+        rows.push(menu_row(SLOWER,"\u{e738}","Giảm 1",""))
+    }
+    rows.push(menu_row(TAP_TEMPO,"\u{e815}","Gõ nhịp bằng tay",""))
+    rows.push(MENU_LINE)
+    if bpm>0 {
+        rows.push(menu_row(BAR_HERE,"\u{e8fb}","Ô nhịp bắt đầu ở chỗ đang phát",""))
+        rows.push(menu_row(SNAP,if a.lib.loose { "" } else { "\u{e73e}" },"Vùng lặp bám theo ô nhịp",""))
+    }
+    rows.push(menu_row(LISTEN_AGAIN,"\u{e72c}","Dò lại tự động",""))
+    drop_menu(TEMPO,rows)
+}
+fn beat_menu(a:Studio) needs { Win } {
+    let i=song(a)
+    let rows=menu_title(shorten(a.lib.songs[i].track,40))
+    rows.push(menu_row(OPEN_BEAT,"\u{e8d6}","Đổi beat khác","Ctrl + O"))
+    rows.push(menu_row(SHOW_BEAT,"\u{e838}","Mở thư mục chứa beat",""))
+    rows.push(MENU_LINE)
+    rows.push(menu_row(SYNC,"\u{e916}","Khớp lời theo beat",""))
+    if has_times(a) { rows.push(menu_row(NO_TIMES,"\u{e75c}","Xóa hết giờ của các dòng","")) }
+    rows.push(MENU_LINE)
+    rows.push("!")
+    rows.push(menu_row(NO_BEAT,"\u{e74d}","Gỡ beat khỏi bài",""))
+    drop_menu(BEAT_MENU,rows)
+}
+fn view_menu(a:Studio) needs { Win } {
+    let rows=menu_row(HELP,"\u{e765}","Phím tắt","F1")
+    rows.push(menu_row(HISTORY,"\u{e81c}","Bản cũ của bài này",""))
+    rows.push(MENU_LINE)
+    rows.push(menu_row(COLOURS,if a.lib.plain { "" } else { "\u{e73e}" },"Tô màu các vần trong lời",""))
+    rows.push(menu_row(BIGGER,"\u{e8e8}","Chữ lời to hơn","Ctrl  +"))
+    rows.push(menu_row(SMALLER,"\u{e8e7}","Chữ lời nhỏ hơn","Ctrl  –"))
+    rows.push(MENU_LINE)
+    rows.push(menu_title("Cỡ toàn bộ giao diện"))
+    for k in 0..5i32 {
+        let z=zoom_of(k)
+        rows.push(menu_row(ZOOM+k,if Win.zoom(0)==z { "\u{e73e}" } else { "" },"$z%",if z==usual_zoom() { "chuẩn" } else { "" }))
+    }
+    rows.push(MENU_LINE)
+    if Win.home(0)==0 { rows.push(menu_row(SETTLE_IN,"\u{e7f4}","Đặt VẦN ra màn hình","")) }
+    rows.push(newer_row())
+    rows.push(menu_row(ABOUT,"\u{e946}","Về VẦN ${short_version()}",if a.pass.days>0 { "còn ${a.trial_left} ngày" } else { "" }))
+    drop_menu(VIEW_MENU,rows)
+}
+fn usual_zoom() -> i32 needs { Win } { if Win.metric(19)>=2400 { 110 } else { 100 } }
+fn zoom_of(k:i32) -> i32 { [90i32,100,110,125,150][std.num.clamp(k,0,4).to_u64()] }
+fn page_menu(mut a:Studio) needs { Win } {
+    let rows=""
+    let word=shorten(read_control(R_WORD).trim(),24)
+    let line=Win.line(0)-1
+    if !word.is_empty() && !word.contains("\n") && !word.contains("\r") {
+        rows.push(menu_row(FIND_THIS,"\u{e721}","Tìm vần cho “$word”",""))
+        rows.push(MENU_LINE)
+    }
+    if !read_control(R_SELECTED).is_empty() {
+        rows.push(menu_row(CUT,"\u{e8c6}","Cắt","Ctrl + X"))
+        rows.push(menu_row(COPY,"\u{e8c8}","Chép","Ctrl + C"))
+    }
+    rows.push(menu_row(PASTE,"\u{e77f}","Dán","Ctrl + V"))
+    rows.push(menu_row(DOUBLE_LINE,"\u{f413}","Nhân đôi dòng","Ctrl + D"))
+    if a.duration>0 && !blank_line(a,line) {
+        rows.push(MENU_LINE)
+        rows.push(menu_row(PLAY_HERE,"\u{e768}","Phát từ dòng này",""))
+        a.menu_at=heard_at(a)
+        rows.push(menu_row(STAMP_THEN,"\u{e916}","Dòng này bắt đầu lúc ${clock(a.menu_at)}","Ctrl + T"))
+        if time_at(a.lib.songs[song(a)].times,line.to_u64())>=0 { rows.push(menu_row(NO_TIME,"\u{e75c}","Xóa giờ của dòng này","")) }
+    }
+    menu_here(rows)
+}
+fn tile_menu(mut a:Studio,b:Bank,j:i32) needs { Win } {
+    if j<0 || j.to_u64()>=a.hits.items.len() { return }
+    a.target=j
+    let rows=menu_title(shorten(item_text(b,a.hits.items[j.to_u64()]),30))
+    rows.push(menu_row(TILE_FIND,"\u{e721}","Tìm vần cho từ này",""))
+    rows.push(menu_row(TILE_NOTE,"\u{e718}","Để dành vào Nháp",""))
+    rows.push(menu_row(TILE_COPY,"\u{e8c8}","Chép",""))
+    menu_here(rows)
+}
+fn take_menu(mut a:Studio,j:i32) needs { Win } {
+    let i=song(a)
+    if j<0 || j.to_u64()>=a.lib.songs[i].takes.len() { return }
+    a.target=j
+    let rows=menu_title(a.lib.songs[i].takes[j.to_u64()].name)
+    if a.duration>0 {
+        rows.push(menu_row(TAKE_EARLIER,"\u{e76b}","Giọng vào sớm hơn một chút","20 ms"))
+        rows.push(menu_row(TAKE_LATER,"\u{e76c}","Giọng vào trễ hơn một chút","20 ms"))
+    }
+    rows.push(menu_row(TAKE_FILE,"\u{e838}","Mở thư mục chứa tệp",""))
+    rows.push(MENU_LINE)
+    rows.push("!")
+    rows.push(menu_row(TAKE_DELETE,"\u{e74d}","Xóa bản thu",""))
+    menu_here(rows)
+}
+
+// ---- What every event does -------------------------------------------------
+fn set_volume(mut a:Studio,v:i32) needs { Win,std.sys.Clock } {
+    let now=std.num.clamp(v,0,100)
+    if now==a.lib.volume { return }
+    a.lib.volume=now
+    let _=Win.audio(8,now,"")
+    touched(mut a)
+}
+fn drag_volume(mut a:Studio) needs { Win,std.sys.Clock } {
+    let left=Win.spot(VOLUME,0)+4
+    let right=Win.spot(VOLUME,2)-4
+    if right>left { set_volume(mut a,(Win.metric(4)-left)*100/(right-left)) }
+}
+fn set_size(mut a:Studio,size:i32) needs { Win,std.sys.Clock } {
+    a.lib.size=Win.size(std.num.clamp(size,14,34))
+    touched(mut a)
+}
+fn escape(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let held=Win.metric(9)
+    if a.help { a.help=false }
+    else if a.recording { record(mut a) }
+    else if a.sync>=0 {
+        a.sync= -1
+        pause(mut a)
+        if a.tapped { toast(a,"Đã giữ giờ của các câu vừa gõ\tHoàn tác\t$UNDO_CHANGE") }
+    }
+    else if a.stage { a.stage=false }
+    else if a.tapping { a.tapping=false }
+    else if held==F_SEARCH || a.hold==2 { follow_line(mut a,b); Win.focus(F_LYRICS) }
+    else if held==F_FILTER { a.filter=""; Win.set(F_FILTER,""); Win.focus(F_LYRICS) }
+    else if held==F_TITLE || held==F_NOTES { Win.focus(F_LYRICS) }
+    else if loop_range(a).end>0 { clear_loop(mut a) }
+}
+fn record(mut a:Studio) needs { Win,std.sys.Clock } {
+    if !a.recording { start_take(mut a); return }
+    if finish_take(mut a) {
+        a.panel=2
+        touched(mut a)
+        if a.stage { toast(a,"Đã thu xong, nghe lại ở mục Bản thu") }
+    }
+}
+fn on_text(mut a:Studio,b:Bank,id:i32) -> bool needs { Win,std.sys.Clock } {
+    let i=song(a)
+    if id==WROTE {
+        if capture(mut a,b) { a.save_at=std.sys.Clock.now() }
+        a.line=Win.line(0)
+        look_soon(mut a,true)
+        // While someone writes, a version is kept every ten minutes.
+        if std.sys.Clock.now()-a.kept_at>600000000000 {
+            a.kept_at=std.sys.Clock.now()
+            keep_version(mut a.lib.songs[i],read_control(R_CLOCK))
+        }
+    }
+    else if id==CARET { a.line=Win.line(0); look_soon(mut a,false) }
+    else if id==TITLED { a.lib.songs[i].name=read_control(F_TITLE); touched(mut a) }
+    else if id==NOTED { a.lib.songs[i].notes=read_control(R_NOTES).replace("\r\n","\n"); touched(mut a) }
+    else if id==SEARCHED { a.hold=2; look(mut a,b) }
+    else if id==FILTERED { a.filter=std.text.lower(read_control(R_FILTER).trim()); Win.rewind(0) }
+    else if id==FOUND {
+        if Win.metric(9)==F_FILTER {
+            let list=found_songs(a)
+            if !list.is_empty() { open_song(mut a,b,list[0]) }
+        }
+        Win.focus(F_LYRICS)
+    }
+    else if id==PAGE_MENU { a.line=Win.line(0); page_menu(mut a) }
+    else if id==CUT || id==COPY || id==PASTE { Win.edit(if id==CUT { 2 } else if id==COPY { 3 } else { 4 }) }
+    else if id==UNDO_CHANGE { undo_change(mut a,b) }
+    else if id==UNDO_TEXT { Win.edit(0); a.line=Win.line(0); Win.focus(F_LYRICS) }
+    else if id==LINE_UP { move_line(mut a,b,-1) }
+    else if id==LINE_DOWN { move_line(mut a,b,1) }
+    else if id==DOUBLE_LINE { double_line(mut a,b) }
+    else if id==STAMP || id==STAMP_THEN { let t=if id==STAMP { heard_at(a) } else { a.menu_at }; stamp(mut a,b,Win.line(0)-1,t) }
+    else if id==NO_TIME {
+        guard(mut a)
+        set_time(mut a,Win.line(0)-1,-1)
+        study(mut a,b)
+        touched(mut a)
+        toast(a,"Đã xóa giờ của dòng này\tHoàn tác\t$UNDO_CHANGE")
+    }
+    else if id==PLAY_HERE { play_line(mut a,Win.line(0)-1) }
+    else if id==SECTION_MENU { section_menu(a) }
+    else if id>=SECTIONS && id<SECTIONS+6 { add_section(mut a,b,section_name(a,id-SECTIONS),[]) }
+    else if id==SECTIONS+6 {
+        add_section(mut a,b,"Đoạn mới",[])
+        rename_part(mut a)
+    }
+    else if id==AGAIN { hook_again(mut a,b) }
+    else if id>=PARTS && id<PARTS+100 { go_part(mut a,(id-PARTS).to_u64()) }
+    else if id==COPY_PART {
+        if a.target.to_u64()<a.score.parts.len() && Win.copy(std.text.join(part_text(a,a.target.to_u64()),"\n"))==1 { toast(a,"Đã chép đoạn này") }
+    }
+    else if id==TWIN_PART { let k=a.target; twin_part(mut a,b,k) }
+    else if id==PART_UP { let k=a.target; move_part(mut a,b,k,-1) }
+    else if id==PART_DOWN { let k=a.target; move_part(mut a,b,k,1) }
+    else if id==DELETE_PART { let k=a.target; delete_part(mut a,b,k) }
+    else if id==SECTION_EDIT {
+        if a.target.to_u64()<a.score.parts.len() {
+            let line=a.score.parts[a.target.to_u64()].line
+            go_line(mut a,line+1)
+            rename_part(mut a)
+        }
+    }
+    else if id>=OLD_TEXTS && id<OLD_TEXTS+20 { restore(mut a,b,(id-OLD_TEXTS).to_u64()) }
+    else if id==COPY_ALL {
+        let _=capture(mut a,b)
+        if Win.copy(tidy(a.lib.songs[i].lyrics))==1 { toast(a,"Đã chép cả bài") }
+    }
+    else { return false }
+    true
+}
+// The heading with the caret shows its brackets. Selecting what is between them is enough to rename it.
+fn rename_part(mut a:Studio) needs { Win } {
+    let line=a.line
+    while line>1 && heading_name(body_at(a,line)).is_empty() { line-=1 }
+    Win.select_name(line)
+    a.line=line
+    Win.focus(F_LYRICS)
+}
+fn on_rhymes(mut a:Studio,b:Bank,id:i32) -> bool needs { Win,std.sys.Clock } {
+    if id>=TILES && id<RIGHT { insert_rhyme(mut a,b,(id-TILES).to_u64()) }
+    else if id>=PICK_1 && id<PICK_1+9 {
+        let k=(id-PICK_1).to_u64()
+        if a.panel==0 && k<a.quick.len() { let j=a.quick[k]; insert_rhyme(mut a,b,j) }
+    }
+    else if id>=RIGHT+TILES { tile_menu(mut a,b,id-RIGHT-TILES) }
+    else if id==FIND { a.panel=0; a.stage=false; a.help=false; render(mut a,b); Win.focus(F_SEARCH) }
+    else if id==CLEAR_FIND { follow_line(mut a,b); Win.focus(F_LYRICS) }
+    else if id==PIN { pin(mut a,b) }
+    else if id>=CHIPS && id<CHIPS+8 {
+        let k=(id-CHIPS).to_u64()
+        if k<a.chips.len() {
+            a.hold=0
+            a.picked=a.chips[k].line
+            a.picked_on=a.line
+            a.said="\n"
+            look_again(mut a,b)
+        }
+    }
+    else if (id>=TAB_1 && id<TAB_1+5) || (id>=TONE_1 && id<TONE_1+3) {
+        if id>=TONE_1 { a.lib.tone=id-TONE_1 } else { a.lib.tab=id-TAB_1+1; a.panel=0 }
+        touched(mut a)
+        look_again(mut a,b)
+    }
+    else if id>=PANEL_TABS && id<PANEL_TABS+3 {
+        a.panel=id-PANEL_TABS
+        if a.panel==1 { render(mut a,b); Win.focus(F_NOTES) }
+    }
+    else if id==FIND_THIS { let word=read_control(R_WORD); look_up(mut a,b,word.trim()) }
+    else if id==TILE_FIND || id==TILE_COPY || id==TILE_NOTE {
+        let j=a.target.to_u64()
+        if j>=a.hits.items.len() { return true }
+        let text=item_text(b,a.hits.items[j])
+        if id==TILE_FIND { look_up(mut a,b,text) }
+        else if id==TILE_COPY { if Win.copy(text)==1 { toast(a,"Đã chép “$text”") } }
+        else { save_words(mut a,b,j) }
+    }
+    else { return false }
+    true
+}
+fn on_beat(mut a:Studio,b:Bank,id:i32) -> bool needs { Win,std.sys.Clock,std.sys.Fs } {
+    let i=song(a)
+    if id==OPEN_BEAT { attach(mut a,false) }
+    else if id==DROPPED {
+        let path=read_control(R_PATH)
+        let lower=std.text.lower(path)
+        if lower.ends_with(".txt") || lower.ends_with(".lrc") || lower.ends_with(".md") { import_text(mut a,b,path) } else { attach(mut a,true) }
+    }
+    else if a.duration<=0 && (id==PLAY || id==REPLAY || id==LOOP) { toast(a,"Bài này chưa có beat\tChọn beat\t$OPEN_BEAT") }
+    else if id==PLAY { if a.recording { record(mut a) } else { play_pause(mut a) } }
+    else if id==REPLAY { if !a.recording { replay(mut a) } }
+    else if id==LOOP || id==LOOP_SWITCH { toggle_loop(mut a) }
+    else if id==LOOP_MENU { a.loop_target=false; loop_menu(a) }
+    else if id==NO_LOOP { clear_loop(mut a) }
+    else if id>=LOOP_BARS && id<LOOP_BARS+3 { loop_bars(mut a,[4i32,8,16][(id-LOOP_BARS).to_u64()]) }
+    else if id==LOOP_ALL { loop_all(mut a) }
+    else if id==LOOP_PART {
+        // From the menu of a section, or from the menu of the player.
+        let k=if a.target>=0 && a.loop_target { a.target } else { part_at(a,now_at(a)) }
+        if k>=0 { let r=part_range(a,k.to_u64()); if r.end>0 { set_loop(mut a,r.start,r.end) } }
+    }
+    else if id==WAVE {
+        let r=drawn_range(a)
+        if r.on { set_loop(mut a,r.start,r.end) }
+        else { let t=seek_time(a,Win.metric(2)); seek(mut a,t) }
+    }
+    else if id==VOLUME { drag_volume(mut a) }
+    else if id==MUTE {
+        if a.lib.volume>0 { a.loud=a.lib.volume; set_volume(mut a,0) } else { let v=std.num.max(a.loud,20); set_volume(mut a,v) }
+    }
+    else if id==RECORD { record(mut a) }
+    else if id==TEMPO { if a.tapping { tap_tempo(mut a) } else { tempo_menu(a) } }
+    else if id==TAP_TEMPO {
+        a.taps.clear()
+        a.tapping=true
+        if !a.playing { play_pause(mut a) }
+    }
+    else if id==TWICE || id==HALVED || id==FASTER || id==SLOWER {
+        let bpm=a.lib.songs[i].bpm
+        set_tempo(mut a,if id==TWICE { bpm*2 } else if id==HALVED { bpm/2 } else if id==FASTER { bpm/10*10+10 } else { (bpm+9)/10*10-10 })
+        touched(mut a)
+    }
+    else if id==BAR_HERE {
+        a.lib.songs[i].bar=heard_at(a)
+        a.lib.songs[i].tuned=true
+        touched(mut a)
+    }
+    else if id==SNAP { a.lib.loose= !a.lib.loose; touched(mut a) }
+    else if id==LISTEN_AGAIN {
+        a.lib.songs[i].tuned=false
+        beat_news(mut a)
+        toast(a,if a.lib.songs[i].bpm>0 { "Beat này chạy ${bpm_text(a.lib.songs[i].bpm)}" } else { "Chưa nghe ra nhịp, thử gõ nhịp bằng tay nhé" })
+        touched(mut a)
+    }
+    else if id==BEAT_MENU { beat_menu(a) }
+    else if id==SHOW_BEAT { Win.explore(std.path.join(a.base,a.lib.songs[i].file)) }
+    else if id==NO_BEAT {
+        keep_take(mut a)
+        guard(mut a)
+        stop(mut a)
+        a.lib.songs[i].track=""
+        a.lib.songs[i].file=""
+        a.lib.songs[i].length=0
+        a.lib.songs[i].bpm=0
+        a.lib.songs[i].tuned=false
+        clear_range(mut a.lib.songs[i])
+        touched(mut a)
+        toast(a,"Đã gỡ beat\tHoàn tác\t$UNDO_CHANGE")
+    }
+    else if id==NO_TIMES {
+        guard(mut a)
+        a.lib.songs[i].times.clear()
+        study(mut a,b)
+        touched(mut a)
+        toast(a,"Đã xóa giờ của mọi dòng\tHoàn tác\t$UNDO_CHANGE")
+    }
+    else if id==SYNC {
+        let _=capture(mut a,b)
+        if a.duration<=0 { toast(a,"Bài này chưa có beat\tChọn beat\t$OPEN_BEAT") }
+        else if a.score.rows==0 { toast(a,"Viết vài câu trước rồi hãy khớp lời") }
+        else { keep_take(mut a); start_sync(mut a) }
+    }
+    else if id==TAP || id==UNTAP {
+        if a.sync<0 { return true }
+        if id==TAP { tap_line(mut a) } else { untap(mut a) }
+        study(mut a,b)
+        touched(mut a)
+        if a.sync<0 { toast(a,"Khớp xong. Từ giờ chữ tự chạy theo beat\tHoàn tác\t$UNDO_CHANGE") }
+    }
+    else if id>=FLAGS && id<LINES {
+        let k=(id-FLAGS).to_u64()
+        if k>=a.score.parts.len() { return true }
+        let t=a.score.parts[k].time
+        if Win.metric(6)==1 {
+            t=drag_ms(a,t,Win.metric(2))
+            let line=a.score.parts[k].line
+            guard(mut a)
+            set_time(mut a,line,t)
+            study(mut a,b)
+            touched(mut a)
+            toast(a,"${a.score.parts[k].name} bắt đầu lúc ${clock(t)}\tHoàn tác\t$UNDO_CHANGE")
+        } else { seek(mut a,t) }
+    }
+    else { return false }
+    true
+}
+fn on_view(mut a:Studio,b:Bank,id:i32) -> bool needs { Win,std.sys.Clock } {
+    let i=song(a)
+    if id==SIDEBAR {
+        a.folded= !a.folded
+        // In a small window the list opens for a moment only.
+        if !a.narrow { a.lib.collapsed=a.folded; touched(mut a) }
+    }
+    else if id==STAGE { a.help=false; a.sync= -1; a.stage= !a.stage; Win.rewind(3) }
+    else if id==HELP { show_card(mut a,KEYS) }
+    else if on_about(mut a,id) {}
+    else if id==BACK { escape(mut a,b) }
+    else if id==EXPORT { let _=capture(mut a,b); export_menu(a) }
+    else if id==TXT || id==LRC || id==SRT { save_text(mut a,id) }
+    else if id==SHOW_FILE { Win.explore(a.saved_file) }
+    else if id==VIEW_MENU { view_menu(a) }
+    else if id==HISTORY { history_menu(a) }
+    else if id==COLOURS { a.lib.plain= !a.lib.plain; study(mut a,b); touched(mut a) }
+    else if id==BIGGER { let s=a.lib.size+1; set_size(mut a,s) }
+    else if id==SMALLER { let s=a.lib.size-1; set_size(mut a,s) }
+    else if id==NORMAL_SIZE { set_size(mut a,19) }
+    else if id>=ZOOM && id<ZOOM+5 { a.lib.zoom=Win.zoom(zoom_of(id-ZOOM)); a.laid= -1; for w in mut a.widths { w=0 }; touched(mut a) }
+    else if id==SAVE {
+        let _=capture(mut a,b)
+        keep_version(mut a.lib.songs[i],read_control(R_CLOCK))
+        a.dirty=true
+        a.save_at=0
+        a.tell=true
+    }
+    else if id==NEW_SONG { new_song(mut a,b) }
+    else if id>=ROWS && id<ROWS+10000 { open_song(mut a,b,(id-ROWS).to_u64()) }
+    else if id>=RIGHT+ROWS && id<RIGHT+ROWS+10000 { song_menu(mut a,id-RIGHT-ROWS) }
+    else if id==RENAME { let k=a.target.to_u64(); open_song(mut a,b,k); Win.focus(F_TITLE) }
+    else if id==TWIN { let k=a.target.to_u64(); twin_song(mut a,b,k) }
+    else if id==DELETE_SONG { let k=a.target.to_u64(); delete_song(mut a,b,k) }
+    else if id==RESTORE_SONG { restore_song(mut a,b) }
+    else if id==SONG_EXPORT {
+        let _=capture(mut a,b)
+        let k=a.target.to_u64()
+        if k<a.lib.songs.len() && Win.copy(tidy(a.lib.songs[k].lyrics))==1 { toast(a,"Đã chép lời") }
+    }
+    else if id>=TAKES && id<TAKE_MENU { hear_take(mut a,(id-TAKES).to_u64()) }
+    else if id>=TAKE_MENU && id<FLAGS { take_menu(mut a,id-TAKE_MENU) }
+    else if id>=RIGHT+TAKES && id<RIGHT+TAKE_MENU { take_menu(mut a,id-RIGHT-TAKES) }
+    else if id>=TAKE_FILE && id<=TAKE_LATER { on_take(mut a,id) }
+    else if id>=RIGHT+PARTS && id<RIGHT+PARTS+100 { part_menu(mut a,id-RIGHT-PARTS) }
+    else if id>=RIGHT+FLAGS && id<RIGHT+LINES { part_menu(mut a,id-RIGHT-FLAGS) }
+    else if id>=RIGHT+LINES && id<RIGHT+HEADS { go_line(mut a,id-RIGHT-LINES+1); page_menu(mut a) }
+    else if id>=LINES && id<HEADS { on_line(mut a,b,id-LINES) }
+    else if id>=HEADS && id<TILES { on_heading(mut a,b,(id-HEADS)/4,(id-HEADS)%4) }
+    else if id==KEY_LEFT || id==KEY_RIGHT { let t=now_at(a)+if id==KEY_LEFT { -5000 } else { 5000 }; seek(mut a,t) }
+    else if id==KEY_HOME { seek(mut a,0) }
+    else if id==KEY_UP { stage_step(mut a,-1) }
+    else if id==KEY_DOWN { stage_step(mut a,1) }
+    else { return false }
+    true
+}
+// A click on the number of a line, or on the line itself on the stage.
+fn on_line(mut a:Studio,b:Bank,line:i32) needs { Win,std.sys.Clock } {
+    if a.stage {
+        if a.sync>=0 { a.sync=line }
+        else if time_at(a.lib.songs[song(a)].times,line.to_u64())>=0 { play_line(mut a,line) }
+        else { go_line(mut a,line+1) }
+    }
+    else if time_at(a.lib.songs[song(a)].times,line.to_u64())>=0 { play_line(mut a,line) }
+    else { let t=heard_at(a); stamp(mut a,b,line,t) }
+}
+fn on_heading(mut a:Studio,b:Bank,line:i32,button:i32) needs { Win,std.sys.Clock } {
+    let k= -1i32
+    for i in 0..a.score.parts.len() { if a.score.parts[i].line==line { k=i.to_i32() } }
+    if k<0 { return }
+    if button==0 { part_menu(mut a,k) }
+    else if button==1 { let r=part_range(a,k.to_u64()); if r.end>0 { set_loop(mut a,r.start,r.end) } }
+    else if button==2 { let t=a.score.parts[k.to_u64()].time; if t>=0 { play_from(mut a,t) } }
+    else { let t=a.menu_at; stamp(mut a,b,line,t) }
+}
+fn stage_step(mut a:Studio,by:i32) needs { Win } {
+    if !a.stage { return }
+    let now=stage_line(a)
+    let next=if by>0 { next_lyric(a.score,now+1) } else { lyric_before(a.score,now) }
+    if next<0 { return }
+    let t=time_at(a.lib.songs[song(a)].times,next.to_u64())
+    if a.sync>=0 { a.sync=next }
+    else if t>=0 && a.duration>0 { seek(mut a,t) }
+    else { go_line(mut a,next+1) }
+}
+fn on_take(mut a:Studio,id:i32) needs { Win,std.sys.Clock } {
+    let i=song(a)
+    let k=a.target.to_u64()
+    if k>=a.lib.songs[i].takes.len() { return }
+    if id==TAKE_FILE { Win.explore(std.path.join(a.base,a.lib.songs[i].takes[k].file)); return }
+    if id==TAKE_DELETE {
+        quiet(mut a)
+        pause(mut a)
+        guard(mut a)
+        let old=a.lib.songs[i].takes.remove(k) ?? Take {name:"",file:""}
+        a.trash.push(old.file.clone())
+        toast(a,"Đã xóa ${old.name}\tHoàn tác\t$UNDO_CHANGE")
+    } else {
+        a.lib.songs[i].takes[k].at+=if id==TAKE_EARLIER { -20 } else { 20 }
+        quiet(mut a)
+        hear_take(mut a,k)
+    }
+    touched(mut a)
+}
+fn take_used(lib:Library,file:str) -> bool {
+    for s in lib.songs { if has_take(s,file) { return true } }
+    false
+}
+fn leave(mut a:Studio,b:Bank,quit:bool) -> bool needs { Win,std.sys.Clock,std.sys.Fs } {
+    leave_song(mut a,b)
+    if Win.metric(13)!=a.lib.width || Win.metric(14)!=a.lib.height || (Win.metric(12)==1)!=a.lib.full {
+        a.lib.width=Win.metric(13)
+        a.lib.height=Win.metric(14)
+        a.lib.full=Win.metric(12)==1
+        a.dirty=true
+    }
+    // Nobody has to watch the disk at work: a window that stands still looks broken.
+    pause(mut a)
+    if quit { Win.show(0) }
+    if commit_now(mut a) {
+        stop(mut a)
+        for file in a.trash { if !file.is_empty() && !take_used(a.lib,file) { let _=remove_file(std.path.join(a.base,file)) } }
+        return true
+    }
+    if quit { Win.show(1) }
+    if confirm("Thoát mà không lưu?\nThay đổi cuối cùng sẽ mất.\nThoát") { stop(mut a); return true }
+    false
+}
+// A small window keeps its room for the lyrics.
+fn fold(mut a:Studio) needs { Win } {
+    let w=Win.metric(0)
+    let narrow=w>0 && w<1060
+    if narrow!=a.narrow || a.folded!=a.lib.collapsed && !narrow {
+        a.narrow=narrow
+        a.folded=narrow || a.lib.collapsed
+    }
+}
+// A field that is no longer in view cannot keep the keyboard.
+fn settle(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let held=Win.metric(9)
+    if (held==F_NOTES && a.panel!=1) || (held==F_SEARCH && a.panel!=0) || (held==F_FILTER && a.folded) { Win.focus(F_LYRICS) }
+    if held==F_BEAT && a.duration<=0 && !a.stage && !a.help { Win.focus(F_LYRICS) }
+    // An empty search box that lost the keyboard has nothing to say any more.
+    if a.hold==2 && held!=F_SEARCH && read_control(R_SEARCH).trim().is_empty() { follow_line(mut a,b) }
+    if a.tapping && (a.taps.is_empty() || std.sys.Clock.now()/1000000-a.taps[a.taps.len()-1]>3000) && (!a.playing || a.taps.len()>=4) { a.tapping=false }
+}
+// The song from last time, and the first picture of it.
+fn set_up(base:str,move lib:Library,b:Bank,pass:Verdict,l:License) -> Studio needs { std.sys.Clock,Win } {
+    let a=Studio {base:base.clone(),lib:move lib,known:Map.new<str,u64>(),pass,trial_left:days_left(pass,l.since,day_of(l,today()))}
+    a.lib.trials=l.trials.clone()
+    a.lib.tab=std.num.clamp(a.lib.tab,1,5)
+    a.lib.tone=std.num.clamp(a.lib.tone,0,2)
+    a.lib.volume=std.num.clamp(a.lib.volume,0,100)
+    a.lib.size=Win.size(std.num.clamp(a.lib.size,14,34))
+    let _=Win.audio(8,a.lib.volume,"")
+    show_song(mut a,b)
+    fold(mut a)
+    render(mut a,b)
+    move a
+}
+// Returns true when it should start again behind the question for a code.
+fn run(base:str,move lib:Library,start:Start,pass:Verdict,l:License) -> bool needs { std.sys.Fs,std.sys.Clock,Win } {
+    let b=open_bank()
+    let dirty=start.fresh || !lib.greeted || l.trials.len()!=lib.trials.len()
+    let a=set_up(base,move lib,b,pass,l)
+    if dirty { a.dirty=true }
+    greet(mut a,start)
+    while true {
+        let id=Win.event(rest(a))
+        if id==CLOSED {
+            if leave(mut a,b,true) { return false }
+        } else {
+            if id==DECODED { beat_news(mut a) }
+            else if id==KEPT { beat_here(mut a,0) }
+            else if on_text(mut a,b,id) || on_rhymes(mut a,b,id) || on_beat(mut a,b,id) || on_view(mut a,b,id) {}
+            if Win.metric(5)==VOLUME { drag_volume(mut a) }
+            if a.wish {
+                a.wish=false
+                if leave(mut a,b,false) { return true }
+            }
+            if a.renew {
+                a.renew=false
+                if leave(mut a,b,true) { let _=Win.update(5,""); return false }
+            }
+        }
+        tick(mut a)
+        fold(mut a)
+        settle(mut a,b)
+        if a.look_at>0 && look_wait(a)<=0 { look(mut a,b) }
+        if a.saving && landed(mut a,0) {
+            if a.misses>0 {
+                a.save_at=std.sys.Clock.now()
+                if a.misses==MISSES { a.tell=false; toast(a,UNSAVED) }
+            } else if a.tell && !a.dirty { a.tell=false; toast(a,"Đã lưu") }
+        }
+        if a.dirty && !a.saving && Win.metric(5)==0 && save_wait(a)<=0 { commit(mut a) }
+        render(mut a,b)
+    }
+    false
+}
+// One copy of everything for every day of the week, made when the app starts.
+fn back_up(base:str) needs { Win,std.sys.Fs,std.sys.Clock } {
+    let day=today()%7
+    let path=std.path.join(base,"sessions.json")
+    if std.sys.Fs.exists(path) ?? false { Win.keep(SPARE_FILE,0,path,std.path.join(base,"backup-${day+1}.json"),"") }
+}
+// "Gỡ cài đặt" in the settings of Windows starts VẦN with /remove.
+fn say_goodbye() needs { Win } {
+    Win.shape(0,0,0)
+    if !confirm("Gỡ VẦN khỏi máy này?\nBài hát, beat và bản thu vẫn được giữ lại trong máy. Khi nào muốn viết tiếp thì mở lại VẦN.\nGỡ") { return }
+    if Win.home(2)==1 { warn("Đã gỡ VẦN\nCảm ơn bạn đã viết cùng VẦN.") }
+    else { warn("Chưa gỡ hết được VẦN\nKhởi động lại máy rồi thử lần nữa nhé.") }
+}
+// An older VẦN starts this one out of sight with /check before it makes room. The songs have to open, the code in use has
+// to be right, and the first picture has to come out. Nothing is written.
+fn runs_here() -> bool needs { Win,std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let .Some(home) = std.sys.Env.var("LOCALAPPDATA") else { return false }
+    let base = std.path.join(home,"VanBlood")
+    let note=""
+    let .Some(lib) = open_lib(base,mut note) else { return false }
+    let l=read_license(base)
+    let pass=standing(open_codes(),l,day_of(l,today()))
+    if !l.code.is_empty() && pass.kind!=RIGHT_CODE && pass.kind!=OVER && pass.kind!=BLOCKED { return false }
+    Win.shape(0,0,0)
+    let _=set_up(base,move lib,open_bank(),pass,l)
+    true
+}
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    provide { Win } {
+        let opened = Win.init(VERSION_NUMBER)
+        if opened<0 { warn("Windows không tạo được cửa sổ soạn lời") }
+        if opened==2 { say_goodbye() }
+        if opened==3 { let _=Win.update(if runs_here() { 7 } else { 8 },"") }
+        if opened!=1 { return }
+        open_up()
+        // The last files may still be on their way.
+        Win.show(0)
+        let _=Win.kept(-1,20000)
+        let _=Win.update(6,"")
+    }
+}
+fn open_up() needs { Win,std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let .Some(home) = std.sys.Env.var("LOCALAPPDATA") else { warn("Không tìm thấy thư mục LOCALAPPDATA"); return }
+    let base = std.path.join(home,"VanBlood")
+    try { std.sys.Fs.make_dir_all(base)? }
+    catch { std.sys.IoError { .. } => { warn("Không mở được thư mục dữ liệu"); return } }
+    let fresh = !(std.sys.Fs.exists(std.path.join(base,"sessions.json")) ?? true)
+    let note=""
+    let found=open_lib(base,mut note)
+    if !note.is_empty() { warn(note) }
+    let .Some(lib) = found else { return }
+    back_up(base)
+    // A big screen that shows everything at its smallest gets slightly larger letters.
+    let _=Win.zoom(if lib.zoom>0 { std.num.clamp(lib.zoom,80,200) } else { usual_zoom() })
+    Win.shape(lib.width,lib.height,if lib.full { 1 } else { 0 })
+    watch_for_newer(lib.renew)
+    let table=open_codes()
+    let l=read_license(base)
+    // The songs know about trials too: one does not start again when only license.json is gone.
+    for t in lib.trials { if trial_since(l,t.number)==0 { l.trials.push(t) } }
+    let start=Start {fresh,updated:!fresh && l.ran!=VERSION}
+    let pass=if Win.metric(22)==1 { Verdict {kind:RIGHT_CODE} } else { standing(table,l,day_of(l,today())) }
+    if pass.kind!=RIGHT_CODE {
+        start.entered=l.code.is_empty()
+        let say=if start.entered { "" } else { complaint(pass,true) }
+        let .Some(v)=ask_code(base,lib,table,mut l,false,say) else { return }
+        pass=v
+    }
+    while true {
+        if l.ran!=VERSION || l.seen<today() {
+            l.ran=VERSION
+            l.seen=day_of(l,today())
+            if Win.metric(22)==0 { write_license(base,l) }
+        }
+        if !run(base,move lib,start,pass,l) { return }
+        // Everything is saved. Another code may take the place of the old one now.
+        let .Some(other)=ask_code(base,demo(),table,mut l,true,"") else { return }
+        if other.kind==RIGHT_CODE { pass=other }
+        start=Start {}
+        let .Some(again)=open_lib(base,mut note) else { warn(note); return }
+        lib=move again
+    }
+}

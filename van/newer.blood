@@ -1,0 +1,80 @@
+namespace van
+// Newer versions, as people see them. update.c looks for them, tries them and puts them in place. This is how far it
+// is, with the same numbers as there:
+const ASKING:i32 = 1
+const LOADING:i32 = 2
+const READY:i32 = 3               // in place: it starts the next time, or now
+const BY_HAND:i32 = 4             // VẦN may not write where it lies
+const REFUSED:i32 = 5             // it came, and it did not run on this computer
+const UNREACHED:i32 = 6
+const NEWEST:i32 = 7
+fn newer_state() -> i32 needs { Win } { Win.update(0,"") }
+fn newer_name() -> str needs { Win } { spoken(Win.update(1,"")) }
+// 901 is 0.9.1, and 900 is 0.9.
+fn spoken(number:i32) -> str {
+    let s="${number/10000}.${number/100%100}"
+    if number%100>0 { s.push(".${number%100}") }
+    s
+}
+fn watch_for_newer(by_itself:bool) needs { Win } { let _=Win.update(if by_itself { 2 } else { 3 },"$RELEASES/download/latest.txt") }
+
+// ---- What people see -------------------------------------------------------
+// Nobody who writes wants to be interrupted. So a newer version only puts a button into the bar at the top, and
+// whoever leaves it alone has that version the next time. Returns the room that it took.
+fn newer_button(a:Studio,right:i32) -> i32 needs { Win } {
+    let state=newer_state()
+    if a.stage || (state!=READY && state!=BY_HAND) { return 0 }
+    let label=if state==READY { "Lên bản ${newer_name()}" } else { "Tải bản ${newer_name()}" }
+    let w=Win.measure(13,SEMIBOLD,label)+46
+    // A small window has a dot on the menu instead.
+    if right-w<480 { Win.box(Win.metric(0)-173,13,7,7,4,GOLD,0); return 0 }
+    let _=labelled(if state==READY { RENEW } else { GET_NEWER },right-w,11,34,GOLD_DIM,GOLD,if state==READY { "\u{e72c}" } else { "\u{e896}" },label)
+    Win.tip(if state==READY { "Lưu bài rồi mở lại bằng bản mới. Không bấm thì lần sau mở lên cũng là bản mới" } else { "VẦN không tự thay được ở thư mục này" })
+    w+14
+}
+// The same in the corner of the code screen. A code from yesterday may need a version from today.
+fn newer_corner(w:i32,h:i32) needs { Win } {
+    let state=newer_state()
+    if state==READY { btn(RENEW,w-200,h-76,180,34,TILE,GOLD,"Lên bản ${newer_name()}",SEMIBOLD,13) }
+    else if state==BY_HAND { btn(GET_NEWER,w-200,h-76,180,34,TILE,GOLD,"Tải bản ${newer_name()}",SEMIBOLD,13) }
+    else if state==LOADING { Win.text(w-270,h-60,250,24,12,REGULAR,FAINT,2,"Đang tải bản ${newer_name()}") }
+}
+fn newer_row() -> str needs { Win } {
+    let state=newer_state()
+    if state==READY { menu_row(RENEW,"\u{e72c}","Lên VẦN ${newer_name()} ngay","") }
+    else if state==BY_HAND { menu_row(GET_NEWER,"\u{e896}","Tải VẦN ${newer_name()}","") }
+    else { "" }
+}
+fn newer_rows(a:Studio) -> str needs { Win } {
+    let rows=newer_row()
+    if rows.is_empty() { rows=menu_row(LOOK_NEWER,"\u{e72c}",if newer_state()==LOADING { "Đang tải VẦN ${newer_name()}" } else { "Tìm bản mới" },"") }
+    rows.push(menu_row(SELF_RENEW,if a.lib.renew { "\u{e73e}" } else { "" },"Tự lên bản mới",""))
+    rows
+}
+fn on_newer(mut a:Studio,id:i32) -> bool needs { Win } {
+    if id==NEWER { if a.looking { answer(mut a) } }
+    else if id==RENEW { a.renew=true }
+    else if id==GET_NEWER { Win.browse(RELEASES) }
+    else if id==LOOK_NEWER { a.looking=true; toast(a,"Đang xem có bản mới không"); let _=Win.update(4,"") }
+    else if id==SELF_RENEW {
+        a.lib.renew= !a.lib.renew
+        a.dirty=true
+        watch_for_newer(a.lib.renew)
+        toast(a,if a.lib.renew { "Từ giờ VẦN tự lên bản mới" } else { "VẦN chỉ tìm bản mới khi bạn bấm" })
+    }
+    else { return false }
+    true
+}
+// Somebody asked, so every outcome gets a word.
+fn answer(mut a:Studio) needs { Win } {
+    let state=newer_state()
+    let name=newer_name()
+    if state==ASKING { return }
+    a.looking=state==LOADING
+    toast(a,if state==LOADING { "Đang tải VẦN $name" }
+        else if state==READY { "VẦN $name đã sẵn sàng\tMở lại ngay\t$RENEW" }
+        else if state==BY_HAND { "Có VẦN $name, nhưng thư mục này không cho tự thay\tMở trang tải\t$GET_NEWER" }
+        else if state==REFUSED { "VẦN $name chưa chạy được trên máy này, cứ dùng bản đang mở nhé" }
+        else if state==NEWEST { "Bạn đang dùng bản mới nhất" }
+        else { "Chưa hỏi được bản mới. Xem lại mạng rồi thử lần nữa nhé" })
+}

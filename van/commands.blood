@@ -1,0 +1,619 @@
+namespace van
+// What the buttons do to the lyrics, the songs and the files.
+
+// ---- Small helpers ---------------------------------------------------------
+fn menu_row(id:i32,icon:str,label:str,keys:str) -> str { "$id\t$icon\t${label.replace("\t"," ").replace("\n"," ")}\t$keys\n" }
+fn menu_title(label:str) -> str { "0\t\t${label.replace("\t"," ").replace("\n"," ")}\t\n" }
+const MENU_LINE:str = "-\n"
+// Next to its button: below it at the top of the window, above it at the bottom.
+fn drop_menu(id:i32,rows:str) needs { Win } {
+    let left=Win.spot(id,0)
+    if left<0 { menu_here(rows); return }
+    let up=Win.spot(id,1)*2>Win.metric(1)
+    let right=left*2>Win.metric(0)
+    let side=(if right { 1 } else { 0 })+(if up { 2 } else { 0 })
+    Win.menu(if right { Win.spot(id,2) } else { left },if up { Win.spot(id,1)-6 } else { Win.spot(id,3)+6 },side,rows)
+}
+// Where the click was.
+fn menu_here(rows:str) needs { Win } { Win.menu(Win.metric(2),Win.metric(10),0,rows) }
+// A short message above the player. It may offer a button.
+fn toast(a:Studio,s:str) needs { Win } {
+    let cover=a.stage || a.help
+    let from=if cover { 0 } else { side(a) }
+    let to=Win.metric(0)-if cover { 0 } else { panel_width(Win.metric(0)) }
+    Win.toast((from+to)/2,Win.metric(1)-dock_height(a)-GAP-20,s)
+}
+fn touched(mut a:Studio) needs { std.sys.Clock } {
+    a.dirty=true
+    a.save_at=std.sys.Clock.now()
+}
+fn shorten(s:str,most:u64) -> str {
+    if std.text.char_count(s)<=most { return s.clone() }
+    let out=""
+    let n=0u64
+    for c in s.chars() {
+        n+=1
+        if n>=most { break }
+        std.text.push_scalar(mut out,c)
+    }
+    "${std.text.trim_end(out)}…"
+}
+
+// ---- The text and what is known about it -----------------------------------
+fn study(mut a:Studio,b:Bank) needs { Win } {
+    let i=song(a)
+    a.score=read_score(b,a.body,a.lib.songs[i].times,mut a.known)
+    if a.lib.plain { a.score.marks=write_marks(b,a.score,a.lib.songs[i].times,true) }
+    Win.marks(a.score.marks)
+}
+// Text that comes back through undo or redo gets the times back that it had.
+fn remember(mut a:Studio) {
+    let i=song(a)
+    a.memory.push(Past {when:"",lyrics:a.lib.songs[i].lyrics.clone(),times:a.lib.songs[i].times.clone()})
+    if a.memory.len()>40 { let _=a.memory.remove(0) ?? Past {when:"",lyrics:""} }
+}
+fn recall(a:Studio,lyrics:str) -> Option<Vec<i32>> {
+    let k=a.memory.len()
+    while k>0 { k-=1; if a.memory[k].lyrics==lyrics { return .Some(a.memory[k].times.clone()) } }
+    .None
+}
+fn capture(mut a:Studio,b:Bank) -> bool needs { Win } {
+    let i=song(a)
+    let lyrics=read_control(F_LYRICS).replace("\r\n","\n").replace("\r","\n")
+    // Reading the text dropped the marks, so they have to be sent again in any case.
+    if lyrics==a.lib.songs[i].lyrics { Win.marks(a.score.marks); return false }
+    let fresh=lyrics.split("\n")
+    a.lib.songs[i].times=if recall(a,lyrics) is .Some(t) { move t } else { realign(a.body,fresh,a.lib.songs[i].times) }
+    a.body=move fresh
+    a.lib.songs[i].lyrics=move lyrics
+    a.dirty=true
+    study(mut a,b)
+    true
+}
+// Put lines into the text as one step of undo. times may say what the times of all lines are then.
+fn rewrite(mut a:Studio,b:Bank,first:i32,count:i32,s:str,times:Option<Vec<i32>>) needs { Win,std.sys.Clock } {
+    remember(mut a)
+    Win.rewrite(first,count,s)
+    let _=capture(mut a,b)
+    if times is .Some(t) {
+        let i=song(a)
+        a.lib.songs[i].times=t.clone()
+        study(mut a,b)
+    }
+    remember(mut a)
+    a.line=Win.line(0)
+    touched(mut a)
+    look_soon(mut a,false)
+}
+// The same for what is not text: keep the song as it is before its times, its beat or its takes change.
+fn guard(mut a:Studio) { a.back=.Some(a.lib.songs[song(a)].clone()) }
+fn undo_change(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let old=std.mem.replace(mut a.back,.None)
+    if old is .Some(s) {
+        keep_take(mut a)
+        let _=capture(mut a,b)
+        let i=song(a)
+        a.lib.songs[i].times=realign(s.lyrics.split("\n"),a.body,s.times)
+        // What was recorded since then stays.
+        let takes=s.takes.clone()
+        for t in a.lib.songs[i].takes { if !has_take(s,t.file) { takes.push(t.clone()) } }
+        a.lib.songs[i].takes=move takes
+        if a.lib.songs[i].file!=s.file {
+            a.lib.songs[i].file=s.file.clone()
+            a.lib.songs[i].track=s.track.clone()
+            a.lib.songs[i].length=s.length
+            a.lib.songs[i].bpm=s.bpm
+            a.lib.songs[i].bar=s.bar
+            a.lib.songs[i].tuned=s.tuned
+            a.lib.songs[i].repeat=s.repeat
+            a.lib.songs[i].loop_from=s.loop_from
+            a.lib.songs[i].loop_to=s.loop_to
+            a.lib.songs[i].practice=s.practice
+            load_beat(mut a)
+        }
+        study(mut a,b)
+        touched(mut a)
+    }
+}
+fn go_line(mut a:Studio,line:i32) needs { Win } { a.line=Win.line(std.num.max(1,line)) }
+
+// ---- Sections --------------------------------------------------------------
+fn count_parts(s:Score,start:str) -> u64 {
+    let n=0u64
+    for p in s.parts { if std.text.lower(p.name).starts_with(start) { n+=1 } }
+    n
+}
+fn section_name(a:Studio,k:i32) -> str {
+    if k==0 { "Verse ${count_parts(a.score,"verse")+1}" }
+    else if k==1 { "Hook" }
+    else if k==2 { "Pre-hook" }
+    else if k==3 { "Bridge" }
+    else if k==4 { "Intro" }
+    else if k==5 { "Outro" }
+    else { "Đoạn mới" }
+}
+fn find_hook(s:Score) -> i32 {
+    for i in 0..s.parts.len() {
+        let n=std.text.lower(s.parts[i].name)
+        if s.parts[i].count>0 && (n.starts_with("hook") || n.starts_with("chorus") || n.starts_with("điệp")) { return i.to_i32() }
+    }
+    -1
+}
+fn section_menu(a:Studio) needs { Win } {
+    let rows=menu_title("Thêm đoạn")
+    let icons=["\u{e70f}","\u{e735}","\u{e7c3}","\u{e8ab}","\u{e768}","\u{e71a}"]
+    for k in 0..6i32 { rows.push(menu_row(SECTIONS+k,icons[k.to_u64()],section_name(a,k),"")) }
+    rows.push(menu_row(SECTIONS+6,"\u{e8ac}","Tự đặt tên…",""))
+    let hook=find_hook(a.score)
+    if hook>=0 {
+        rows.push(MENU_LINE)
+        rows.push(menu_row(AGAIN,"\u{e8c8}","Chép lại ${a.score.parts[hook.to_u64()].name} xuống đây",""))
+    }
+    drop_menu(SECTION_MENU,rows)
+}
+fn blank_line(a:Studio,i:i32) -> bool { i<0 || i.to_u64()>=a.body.len() || a.body[i.to_u64()].trim().is_empty() }
+// The last line of a section that has text, from 0.
+fn part_end(a:Studio,k:u64) -> i32 {
+    let e=a.score.parts[k].last
+    while e>a.score.parts[k].line && blank_line(a,e) { e-=1 }
+    e
+}
+fn part_text(a:Studio,k:u64) -> Vec<str> {
+    let out=Vec.new<str>()
+    for i in a.score.parts[k].line..=part_end(a,k) { out.push(a.body[i.to_u64()].clone()) }
+    move out
+}
+// A new section starts on the empty line with the caret, or above the first line of a block that has
+// no heading yet, or else after the section with the caret.
+fn add_section(mut a:Studio,b:Bank,name:str,lines:Vec<str>) needs { Win,std.sys.Clock } {
+    a.line=Win.line(0)
+    let at=std.num.clamp(a.line-1,0,a.body.len().to_i32()-1)
+    let k=a.score.lines[at.to_u64()].part
+    let heading="[$name]"
+    let text=""
+    let top=0i32                  // the line of the new heading
+    if blank_line(a,at) && lines.is_empty() {
+        if !blank_line(a,at-1) { text.push("\n"); top=at+1 } else { top=at }
+        text.push(heading)
+        if blank_line(a,at+1) { text.push("\n") }
+        rewrite(mut a,b,at,1,text,.None)
+    } else if blank_line(a,at-1) && lines.is_empty() && a.score.lines[at.to_u64()].kind==LYRIC {
+        top=at
+        rewrite(mut a,b,at,0,heading,.None)
+    } else {
+        let e=part_end(a,k)
+        top=e+2
+        if blank_line(a,e) { top=e+1 } else { text.push("\n") }
+        text.push(heading)
+        if lines.is_empty() { text.push("\n") }
+        for s in lines { text.push("\n"); text.push(s) }
+        if !blank_line(a,e+1) { text.push("\n") }
+        rewrite(mut a,b,e+1,0,text,.None)
+    }
+    go_line(mut a,if lines.is_empty() { top+2 } else { top+1+lines.len().to_i32() })
+    Win.show_line(top+2,0)
+    Win.focus(F_LYRICS)
+}
+fn hook_again(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let k=find_hook(a.score)
+    if k<0 { return }
+    let lines=part_text(a,k.to_u64())
+    let name=a.score.parts[k.to_u64()].name.clone()
+    if !a.score.parts[k.to_u64()].name.is_empty() { let _=lines.remove(0) ?? "" }
+    add_section(mut a,b,name,lines)
+}
+fn part_menu(mut a:Studio,k:i32) needs { Win } {
+    if k<0 || k.to_u64()>=a.score.parts.len() { return }
+    a.target=k
+    a.loop_target=true
+    let p=k.to_u64()
+    let rows=""
+    if a.duration>0 {
+        if a.score.parts[p].time>=0 {
+            rows.push(menu_row(HEADS+a.score.parts[p].line*4+2,"\u{e768}","Phát từ đoạn này",timecode(a.score.parts[p].time)))
+            rows.push(menu_row(LOOP_PART,"\u{e8ee}","Lặp đoạn này",""))
+        }
+        a.menu_at=heard_at(a)
+        rows.push(menu_row(HEADS+a.score.parts[p].line*4+3,"\u{e916}","Đoạn này bắt đầu lúc ${clock(a.menu_at)}",""))
+        rows.push(MENU_LINE)
+    }
+    rows.push(menu_row(COPY_PART,"\u{e8c8}","Chép đoạn",""))
+    rows.push(menu_row(TWIN_PART,"\u{f413}","Nhân đôi đoạn",""))
+    if !a.score.parts[p].name.is_empty() { rows.push(menu_row(SECTION_EDIT,"\u{e8ac}","Đổi tên đoạn","")) }
+    if k>0 { rows.push(menu_row(PART_UP,"\u{e74a}","Đưa lên trên","")) }
+    if p+1<a.score.parts.len() { rows.push(menu_row(PART_DOWN,"\u{e74b}","Đưa xuống dưới","")) }
+    rows.push(MENU_LINE)
+    rows.push("!")
+    rows.push(menu_row(DELETE_PART,"\u{e74d}","Xóa đoạn",""))
+    menu_here(rows)
+}
+fn times_between(a:Studio,from:i32,to:i32) -> Vec<i32> {
+    let out=Vec.new<i32>()
+    for i in from..=to { out.push(time_at(a.lib.songs[song(a)].times,i.to_u64())) }
+    move out
+}
+// Exchange section k with the one below it. Their times move along.
+fn swap_parts(mut a:Studio,b:Bank,k:u64) needs { Win,std.sys.Clock } {
+    if k+1>=a.score.parts.len() { return }
+    let from=a.score.parts[k].line
+    let mid=a.score.parts[k+1].line
+    let end=a.score.parts[k+1].last
+    let first=part_text(a,k)
+    let second=part_text(a,k+1)
+    let one=times_between(a,from,from+first.len().to_i32()-1)
+    let two_=times_between(a,mid,mid+second.len().to_i32()-1)
+    let rest=end-part_end(a,k+1)
+    let lines=Vec.new<str>()
+    let times=if from>0 { times_between(a,0,from-1) } else { Vec.new<i32>() }
+    for i in 0..second.len() { lines.push(second[i].clone()); times.push(two_[i]) }
+    lines.push(""); times.push(-1)
+    for i in 0..first.len() { lines.push(first[i].clone()); times.push(one[i]) }
+    for _ in 0..rest { lines.push(""); times.push(-1) }
+    let n=a.body.len().to_i32()
+    if end+1<n { for t in times_between(a,end+1,n-1) { times.push(t) } }
+    rewrite(mut a,b,from,end-from+1,std.text.join(lines,"\n"),.Some(move times))
+}
+fn move_part(mut a:Studio,b:Bank,k:i32,by:i32) needs { Win,std.sys.Clock } {
+    let to=k+by
+    if k<0 || to<0 || std.num.max(k,to).to_u64()>=a.score.parts.len() { return }
+    swap_parts(mut a,b,std.num.min(k,to).to_u64())
+    let line=a.score.parts[to.to_u64()].line
+    go_line(mut a,line+1)
+    Win.show_line(line+1,0)
+}
+fn delete_part(mut a:Studio,b:Bank,k:i32) needs { Win,std.sys.Clock } {
+    if k<0 || k.to_u64()>=a.score.parts.len() { return }
+    let p=k.to_u64()
+    let name=if a.score.parts[p].name.is_empty() { "phần đầu" } else { a.score.parts[p].name.clone() }
+    let from=a.score.parts[p].line
+    let count=a.score.parts[p].last-from+1
+    let i=song(a)
+    keep_version(mut a.lib.songs[i],read_control(R_CLOCK))
+    rewrite(mut a,b,from,count,"",.None)
+    toast(a,"Đã xóa $name\tHoàn tác\t$UNDO_TEXT")
+}
+fn twin_part(mut a:Studio,b:Bank,k:i32) needs { Win,std.sys.Clock } {
+    if k<0 || k.to_u64()>=a.score.parts.len() { return }
+    let e=part_end(a,k.to_u64())
+    let text="\n"
+    text.push(std.text.join(part_text(a,k.to_u64()),"\n"))
+    if !blank_line(a,e+1) { text.push("\n") }
+    rewrite(mut a,b,e+1,0,text,.None)
+    go_line(mut a,e+3)
+    Win.show_line(e+3,0)
+}
+// From the chip of a section to the place where writing goes on.
+fn go_part(mut a:Studio,k:u64) needs { Win } {
+    if k>=a.score.parts.len() { return }
+    let e=part_end(a,k)
+    let line=a.score.parts[k].line
+    go_line(mut a,if e==line { e+2 } else { e+1 })
+    Win.show_line(line+1,1)
+    Win.focus(F_LYRICS)
+}
+
+// ---- Lines -----------------------------------------------------------------
+fn move_line(mut a:Studio,b:Bank,by:i32) needs { Win,std.sys.Clock } {
+    let i=Win.line(0)-1
+    let j=i+by
+    let n=a.body.len().to_i32()
+    if j<0 || j>=n { return }
+    let lo=std.num.min(i,j)
+    let times=times_between(a,0,n-1)
+    let t=times[lo.to_u64()]
+    times[lo.to_u64()]=times[lo.to_u64()+1]
+    times[lo.to_u64()+1]=t
+    let text="${a.body[lo.to_u64()+1]}\n${a.body[lo.to_u64()]}"
+    rewrite(mut a,b,lo,2,text,.Some(move times))
+    go_line(mut a,j+1)
+}
+fn double_line(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let line=Win.line(0)
+    let text=body_at(a,line)
+    rewrite(mut a,b,line,0,text,.None)
+    go_line(mut a,line+1)
+}
+// A line gets a moment of the beat.
+fn stamp(mut a:Studio,b:Bank,line:i32,t:i32) needs { Win,std.sys.Clock } {
+    if a.duration<=0 { toast(a,"Thêm beat trước rồi mới đặt giờ được\tChọn beat\t$OPEN_BEAT"); return }
+    if line<0 || line.to_u64()>=a.body.len() || blank_line(a,line) { return }
+    guard(mut a)
+    set_time(mut a,line,t)
+    study(mut a,b)
+    touched(mut a)
+    let what=heading_name(a.body[line.to_u64()])
+    toast(a,"${if what.is_empty() { "“${shorten(a.body[line.to_u64()].trim(),30)}”" } else { move what }} bắt đầu lúc ${clock(t)}\tHoàn tác\t$UNDO_CHANGE")
+}
+fn play_line(mut a:Studio,line:i32) needs { Win } {
+    let i=song(a)
+    let k=line
+    while k>=0 && time_at(a.lib.songs[i].times,k.to_u64())<0 { k-=1 }
+    let t=if k<0 { 0 } else { a.lib.songs[i].times[k.to_u64()] }
+    play_from(mut a,t)
+}
+fn play_from(mut a:Studio,t:i32) needs { Win } {
+    if a.duration<=0 { return }
+    seek(mut a,t)
+    if !a.playing && !a.recording { play_at(mut a,t) }
+}
+fn insert_rhyme(mut a:Studio,b:Bank,j:u64) needs { Win,std.sys.Clock } {
+    if j>=a.hits.items.len() { return }
+    let text=item_text(b,a.hits.items[j])
+    Win.insert(text)
+    if a.hold==2 { a.hold=0; a.said="\n" }
+    let _=capture(mut a,b)
+    touched(mut a)
+    a.line=Win.line(0)
+    a.after=body_at(a,a.line)
+    Win.focus(F_LYRICS)
+}
+fn save_words(mut a:Studio,b:Bank,j:u64) needs { Win,std.sys.Clock } {
+    if j>=a.hits.items.len() { return }
+    let i=song(a)
+    let notes=read_control(R_NOTES).replace("\r\n","\n")
+    let text=item_text(b,a.hits.items[j])
+    if !notes.is_empty() && !notes.ends_with("\n") { notes.push("\n") }
+    notes.push(text)
+    Win.set(F_NOTES,notes.replace("\n","\r\n"))
+    a.lib.songs[i].notes=move notes
+    touched(mut a)
+    toast(a,"Đã để dành “$text” vào Nháp\tMở Nháp\t${PANEL_TABS+1}")
+}
+
+// ---- Old versions ----------------------------------------------------------
+fn history_menu(a:Studio) needs { Win } {
+    let i=song(a)
+    let rows=menu_title("Bản cũ của bài này")
+    let n=a.lib.songs[i].past.len()
+    if n==0 { rows.push(menu_title("Chưa có. App tự giữ lại bản cũ trong lúc bạn viết")) }
+    for k in 0..n {
+        let j=n-1-k
+        let lines=0i32
+        for s in a.lib.songs[i].past[j].lyrics.split("\n") { if !s.trim().is_empty() && heading_name(s).is_empty() { lines+=1 } }
+        rows.push(menu_row(OLD_TEXTS+j.to_i32(),"\u{e81c}",a.lib.songs[i].past[j].when,"$lines dòng"))
+    }
+    drop_menu(VIEW_MENU,rows)
+}
+fn restore(mut a:Studio,b:Bank,k:u64) needs { Win,std.sys.Clock } {
+    let i=song(a)
+    if k>=a.lib.songs[i].past.len() { return }
+    let old=a.lib.songs[i].past[k].clone()
+    keep_version(mut a.lib.songs[i],read_control(R_CLOCK))
+    let n=a.body.len().to_i32()
+    rewrite(mut a,b,0,n,old.lyrics,.Some(old.times.clone()))
+    go_line(mut a,1)
+    toast(a,"Đã quay lại bản ${old.when}\tHoàn tác\t$UNDO_TEXT")
+}
+
+// ---- Songs -----------------------------------------------------------------
+fn show_song(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let beat=Win.metric(9)==F_BEAT
+    let i=song(a)
+    a.sync= -1
+    a.tapping=false
+    a.hold=0
+    a.picked=0
+    a.after=""
+    a.memory.clear()
+    if a.back is .Some(_) { a.back=.None; Win.toast(0,0,"") }
+    a.kept_at=std.sys.Clock.now()
+    keep_version(mut a.lib.songs[i],read_control(R_CLOCK))
+    Win.set(F_TITLE,a.lib.songs[i].name)
+    Win.set(F_LYRICS,a.lib.songs[i].lyrics.replace("\n","\r\n"))
+    Win.set(F_NOTES,a.lib.songs[i].notes.replace("\n","\r\n"))
+    a.body=a.lib.songs[i].lyrics.split("\n")
+    a.line=1
+    // The field decides how the text is split into lines. The marks have to agree with it.
+    let _=read_control(F_LYRICS)
+    study(mut a,b)
+    let line=if a.lib.songs[i].line>0 { a.lib.songs[i].line } else { last_lyric(a.score) }
+    go_line(mut a,line)
+    Win.show_line(a.line,0)
+    load_beat(mut a)
+    let row=0i32
+    for k in found_songs(a) { if k==i { break }; row+=1 }
+    Win.reveal(0,row*ROW_H,ROW_H)
+    Win.focus(if beat && a.duration>0 { F_BEAT } else { F_LYRICS })
+    follow_line(mut a,b)
+}
+fn last_lyric(s:Score) -> i32 {
+    let i=s.lines.len()
+    while i>0 { i-=1; if s.lines[i].kind==LYRIC { return i.to_i32()+1 } }
+    1
+}
+// Before another song takes its place: what was written and where.
+fn leave_song(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    keep_take(mut a)
+    beat_here(mut a,20000)
+    let _=capture(mut a,b)
+    let i=song(a)
+    if a.lib.songs[i].line!=Win.line(0) { a.lib.songs[i].line=Win.line(0); a.dirty=true }
+}
+fn open_song(mut a:Studio,b:Bank,i:u64) needs { Win,std.sys.Clock } {
+    if i>=a.lib.songs.len() || i==song(a) { return }
+    leave_song(mut a,b)
+    a.lib.current=i
+    if a.narrow { a.folded=true }
+    show_song(mut a,b)
+    touched(mut a)
+}
+fn new_song(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    leave_song(mut a,b)
+    // One empty song is enough.
+    let i=0u64
+    while i<a.lib.songs.len() {
+        if is_untouched(a.lib.songs[i]) { a.lib.current=i; break }
+        i+=1
+    }
+    if i==a.lib.songs.len() { add_session(mut a.lib) }
+    a.filter=""
+    Win.set(F_FILTER,"")
+    a.stage=false
+    a.help=false
+    show_song(mut a,b)
+    Win.focus(F_LYRICS)
+    touched(mut a)
+}
+fn is_untouched(s:Session) -> bool {
+    s.name.trim().is_empty() && s.lyrics.trim().is_empty() && s.file.is_empty() && s.notes.trim().is_empty() && s.takes.is_empty()
+}
+fn twin_song(mut a:Studio,b:Bank,i:u64) needs { Win,std.sys.Clock } {
+    if i>=a.lib.songs.len() { return }
+    leave_song(mut a,b)
+    let copy=a.lib.songs[i].clone()
+    copy.name="${display(copy)} (bản 2)"
+    copy.past.clear()
+    copy.takes.clear()
+    put_song(mut a.lib,i,move copy)
+    show_song(mut a,b)
+    touched(mut a)
+}
+fn delete_song(mut a:Studio,b:Bank,i:u64) needs { Win,std.sys.Clock } {
+    if i>=a.lib.songs.len() { return }
+    keep_take(mut a)
+    let _=capture(mut a,b)
+    let name=display(a.lib.songs[i])
+    let shown=i==song(a)
+    let blank=is_untouched(a.lib.songs[i])
+    if shown { stop(mut a) }
+    for t in a.lib.songs[i].takes { a.trash.push(t.file.clone()) }
+    a.gone=.Some(remove_song(mut a.lib,i))
+    a.gone_at=i
+    if shown { show_song(mut a,b) }
+    touched(mut a)
+    if !blank { toast(a,"Đã xóa “${shorten(name,28)}”\tHoàn tác\t$RESTORE_SONG") }
+}
+fn restore_song(mut a:Studio,b:Bank) needs { Win,std.sys.Clock } {
+    let back=std.mem.replace(mut a.gone,.None)
+    if back is .Some(s) {
+        leave_song(mut a,b)
+        let at=a.gone_at
+        put_song(mut a.lib,at,s.clone())
+        show_song(mut a,b)
+        touched(mut a)
+    }
+}
+fn song_menu(mut a:Studio,i:i32) needs { Win } {
+    if i<0 || i.to_u64()>=a.lib.songs.len() { return }
+    a.target=i
+    let rows=menu_title(shorten(display(a.lib.songs[i.to_u64()]),34))
+    rows.push(menu_row(RENAME,"\u{e8ac}","Đổi tên",""))
+    rows.push(menu_row(TWIN,"\u{f413}","Nhân đôi",""))
+    rows.push(menu_row(SONG_EXPORT,"\u{e8c8}","Chép lời",""))
+    rows.push(MENU_LINE)
+    rows.push("!")
+    rows.push(menu_row(DELETE_SONG,"\u{e74d}","Xóa bài",""))
+    menu_here(rows)
+}
+
+// ---- Files -----------------------------------------------------------------
+fn export_menu(a:Studio) needs { Win } {
+    let rows=menu_row(COPY_ALL,"\u{e8c8}","Chép cả bài","Ctrl + Shift + C")
+    rows.push(MENU_LINE)
+    rows.push(menu_row(TXT,"\u{e8a5}","Lưu thành văn bản","txt"))
+    if a.duration>0 {
+        rows.push(menu_row(LRC,"\u{e916}","Lời chạy theo nhạc","lrc"))
+        rows.push(menu_row(SRT,"\u{e7f4}","Phụ đề cho video","srt"))
+    }
+    drop_menu(EXPORT,rows)
+}
+fn save_text(mut a:Studio,kind:i32) needs { Win } {
+    let i=song(a)
+    if kind!=TXT && !has_line_times(a) {
+        toast(a,"Cần khớp lời theo beat trước\tKhớp ngay\t$SYNC")
+        return
+    }
+    let ending=if kind==TXT { "txt" } else if kind==LRC { "lrc" } else { "srt" }
+    let name=shorten(display(a.lib.songs[i]),60)
+    if Win.dialog(1,"$name.$ending")==0 { return }
+    let path=read_control(R_PATH)
+    let text=if kind==LRC { as_lrc(a.lib.songs[i],a.score) } else if kind==SRT { as_srt(a.lib.songs[i],a.score,a.duration) }
+        else { "${tidy(a.lib.songs[i].lyrics).replace("\n","\r\n")}\r\n" }
+    if !write_out(path,text) { warn("Không ghi được tệp\nChọn thư mục khác rồi thử lại."); return }
+    a.saved_file=move path
+    toast(a,"Đã lưu ${if kind==TXT { "lời" } else { "tệp lời theo giờ" }}\tMở thư mục\t$SHOW_FILE")
+}
+fn has_line_times(a:Studio) -> bool {
+    for i in 0..a.score.lines.len() { if a.score.lines[i].kind==LYRIC && time_at(a.lib.songs[song(a)].times,i)>=0 { return true } }
+    false
+}
+// A text file that is dropped on the window opens as a new song. LRC files bring their times along.
+fn import_text(mut a:Studio,b:Bank,path:str) needs { Win,std.sys.Fs,std.sys.Clock } {
+    let text=try { std.sys.Fs.read_text(path)? } catch { _ => { warn("Không đọc được tệp này\nTệp cần là văn bản thường, mã UTF-8."); return } }
+    let chunks=path.replace("\\","/").split("/")
+    let name=chunks[chunks.len()-1].clone()
+    let dots=name.split(".")
+    if dots.len()>1 { let _=dots.remove(dots.len()-1) ?? ""; name=std.text.join(dots,".") }
+    let s=Session {name:move name}
+    read_lyrics(text,mut s)
+    let _=capture(mut a,b)
+    put_song(mut a.lib,0,move s)
+    show_song(mut a,b)
+    touched(mut a)
+    toast(a,"Đã mở thành bài mới")
+}
+fn read_lyrics(text:str,mut s:Session) {
+    let lines=Vec.new<str>()
+    let timed=false
+    for raw in text.replace("\u{feff}","").replace("\r\n","\n").replace("\r","\n").split("\n") {
+        let line=raw.replace("\t"," ")
+        let t= -1i32
+        // "[01:23.45]words" has a time, and "[ti:name]" says something about the file.
+        while line.starts_with("[") {
+            let close=std.text.find(line,"]") ?? 0
+            if close<4 { break }
+            let inside="${line[1..close]}"
+            let ms=lrc_time(inside)
+            if ms<0 {
+                let colon=std.text.find(inside,":") ?? 9
+                if colon<7 && !inside.ends_with(":") { line=""; t= -2 }
+                break
+            }
+            t=ms
+            timed=true
+            line="${line[close+1..]}"
+        }
+        if t== -2 { continue }
+        lines.push(line)
+        s.times.push(t)
+    }
+    while lines.len()>1 && lines[lines.len()-1].trim().is_empty() {
+        let _=lines.remove(lines.len()-1) ?? ""
+        let _=s.times.remove(s.times.len()-1) ?? 0
+    }
+    if !timed { s.times.clear() }
+    s.lyrics=std.text.join(lines,"\n")
+}
+// "01:23.45" in milliseconds, or -1.
+fn lrc_time(s:str) -> i32 {
+    let parts=s.split(":")
+    if parts.len()!=2 { return -1 }
+    let sec=parts[1].split(".")
+    if sec.len()>2 || !is_number(parts[0]) || !is_number(sec[0]) || parts[0].len()>3 || sec[0].len()>2 { return -1 }
+    let ms=(digits(parts[0])*60+digits(sec[0]))*1000
+    if sec.len()==2 {
+        if !is_number(sec[1]) || sec[1].len()>3 { return -1 }
+        let more=digits(sec[1])
+        for _ in 0..3-sec[1].len() { more*=10 }
+        ms+=more
+    }
+    ms
+}
+fn digits(s:str) -> i32 {
+    let n=0i32
+    for c in s.chars() { n=n*10+(c.to_i32()-48) }
+    n
+}
+
+test "lyrics files are read with their times" {
+    assert lrc_time("01:02.50")==62500 && lrc_time("0:05")==5000 && lrc_time("ti:Bài")== -1 && lrc_time("1:02.345")==62345 && lrc_time("Verse 1")== -1
+    let s=Session {name:"T"}
+    read_lyrics("[ti:Tên]\r\n[ar:Ai đó]\r\n[00:01.00]Một hai\r\n[00:03.50]Ba bốn\r\n\r\n",mut s)
+    assert s.lyrics=="Một hai\nBa bốn" && s.times.len()==2 && s.times[0]==1000 && s.times[1]==3500
+    let t=Session {name:"T"}
+    read_lyrics("[Verse 1]\nMột\thai\n\n[Hook]\nBa",mut t)
+    assert t.lyrics=="[Verse 1]\nMột hai\n\n[Hook]\nBa" && t.times.is_empty()
+}
+test "long names are cut between letters" {
+    assert shorten("Thành phố không ngủ",9)=="Thành ph…" && shorten("Phố",9)=="Phố"
+}

@@ -1,0 +1,12 @@
+namespace van
+test "a version is said without a zero at the end" {
+    assert spoken(900)=="0.9"
+    assert spoken(901)=="0.9.1"
+    assert spoken(1012)=="0.10.12"
+    assert spoken(10000)=="1.0"
+    assert spoken(20304)=="2.3.4"
+}
+test "the number of this version belongs to its name" {
+    assert "${VERSION_NUMBER/10000}.${VERSION_NUMBER/100%100}.${VERSION_NUMBER%100}"==VERSION
+    assert VERSION.starts_with(short_version())
+}

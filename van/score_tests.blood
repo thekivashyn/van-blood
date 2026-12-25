@@ -1,0 +1,32 @@
+namespace van
+test "rhyming lines share a group and sections count their own lines" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let known=Map.new<str,u64>()
+    let text="[Verse 1]\nThành phố vẫn thức cùng màn đêm\nCâu chữ cứ thế dài thêm\nMẹ hỏi bao giờ con về nhà\nChuyến cuối vừa đi qua\n\n[Hook]\nAnh nhớ em nhiều"
+    let s=read_score(b,text.split("\n"),[-1i32,1000,-1,-1,-1,-1,9000],mut known)
+    assert s.parts.len()==2 && s.parts[0].count==4 && s.parts[1].count==1 && s.rows==5
+    assert s.parts[0].time==1000 && s.parts[1].time==9000
+    assert s.lines[1].num==1 && s.lines[1].count==7 && s.lines[7].num==1
+    assert s.lines[1].group==s.lines[2].group && s.lines[3].group==s.lines[4].group && s.lines[1].group!=s.lines[3].group
+    assert s.lines[7].group== -1
+    let first=s.marks.split("\n")
+    assert first[0]=="2 0 0 16765777 0 1000|Verse 1"
+    assert first[1]=="1 1 7 16765777 1 1000;28 31 16765777 1"
+    assert line_at(s,[-1i32,1000,2000,-1,-1,-1,9000,-1],2500)==2 && line_at(s,[-1i32,1000],500)== -1
+    assert next_time([-1i32,1000,2000],1500)==2000
+} }
+test "pairs of rhyming words are found together" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let known=Map.new<str,u64>()
+    let s=read_score(b,"Anh đi giữa màn đêm\nEm mang câu hát thêm\nTrời làm mưa rơi\nMình cùng đưa nơi".split("\n"),[],mut known)
+    assert s.lines[2].group==s.lines[3].group && s.lines[3].tail==2
+} }
+test "timed lines leave as LRC and SRT" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let known=Map.new<str,u64>()
+    let s=Session {name:"Thử",lyrics:"[Verse]\nMột hai\nBa bốn  \n",times:[-1i32,61230,65000,-1]}
+    let score=read_score(b,s.lyrics.split("\n"),s.times,mut known)
+    assert as_lrc(s,score)=="[ti:Thử]\r\n[01:01.23]Một hai\r\n[01:05.00]Ba bốn\r\n"
+    assert as_srt(s,score,200000).starts_with("1\r\n00:01:01,230 --> 00:01:05,000\r\nMột hai\r\n\r\n2\r\n00:01:05,000 --> 00:01:09,000")
+    assert tidy("\n\nMột   \nHai  \n\n")=="Một\nHai"
+} }

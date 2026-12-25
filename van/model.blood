@@ -1,0 +1,398 @@
+namespace van
+
+// Versions before 0.7 kept named marks apart from the text. open_lib turns them into headings.
+@derive(std.Json)
+struct Cue {
+    name: str
+    ms: i32
+    line: i32
+}
+@derive(std.Json)
+struct Past {
+    when: str
+    lyrics: str
+    times: Vec<i32> = []
+}
+@derive(std.Json)
+struct Take {
+    name: str
+    file: str
+    at: i32 = 0           // where in the beat it starts
+    length: i32 = 0
+    lead: i32 = 0         // so much of it is the beat before the voice
+}
+@derive(std.Json)
+struct Session {
+    name: str
+    lyrics: str = ""
+    file: str = ""
+    track: str = ""
+    length: i32 = 0
+    repeat: bool = false
+    loop_from: i32 = 0
+    loop_to: i32 = 0
+    practice: bool = false
+    cues: Vec<Cue> = []
+    times: Vec<i32> = []  // when each line starts, or -1
+    line: i32 = 0         // where writing stopped, from 1
+    notes: str = ""
+    bpm: i32 = 0          // in tenths, 0 while unknown
+    bar: i32 = 0          // where a bar starts
+    tuned: bool = false   // the tempo was set by hand
+    past: Vec<Past> = []
+    takes: Vec<Take> = []
+}
+@derive(std.Json)
+struct Library {
+    songs: Vec<Session>
+    current: u64 = 0
+    seq: u64 = 1
+    collapsed: bool = false
+    tab: i32 = 1          // rhymes of 1 to 4 syllables, or 5 for the meaning
+    tone: i32 = 0         // 0 every tone, 1 the same class, 2 the same tone
+    volume: i32 = 80
+    size: i32 = 19        // of the lyrics
+    zoom: i32 = 0         // of everything, in percent; 0 until somebody chooses
+    width: i32 = 0
+    height: i32 = 0
+    full: bool = false
+    plain: bool = false   // no rhyme colours
+    loose: bool = false   // a loop need not start with a bar
+    version: i32 = 0
+    greeted: bool = false
+    trials: Vec<Trial> = []     // the trials that began on this computer, see license.blood
+    renew: bool = true          // newer versions come by themselves
+}
+// What this version writes. It leaves alone what a later one wrote, because it would drop the parts it does not know.
+const FORMAT:i32 = 7
+struct Chip {
+    line: i32
+    words: str
+}
+// A beat that is being copied into the folder of VẦN.
+struct Coming {
+    file: str = ""
+    track: str = ""
+}
+struct Studio {
+    base: str
+    lib: Library
+    dirty: bool = false
+    saving: bool = false      // the songs are on their way to the disk
+    misses: i32 = 0           // how often in a row they did not get there
+    save_at: u64 = 0
+    tell: bool = false        // Ctrl + S wants to hear that it worked
+    coming: Coming = Coming {}
+    // The beat
+    duration: i32 = 0
+    position: i32 = 0
+    playing: bool = false
+    loud: i32 = 80            // the volume before it was muted
+    taps: Vec<u64> = []       // moments of a tempo being tapped
+    tapping: bool = false
+    // The lyrics as lines, and what was read from them
+    body: Vec<str> = []
+    score: Score = Score {}
+    known: Map<str,u64>
+    line: i32 = 1             // with the caret, from 1
+    kept_at: u64 = 0          // when the last old version was kept
+    // What shows
+    panel: i32 = 0            // 0 rhymes, 1 notes, 2 takes
+    stage: bool = false
+    help: bool = false        // a card covers the page
+    card: i32 = 0             // which one: see about.blood
+    pass: Verdict             // the code that opened the app
+    trial_left: u64 = 0       // days
+    wish: bool = false        // somebody wants to enter another code
+    looking: bool = false     // somebody asked for a newer version and waits for the answer
+    renew: bool = false       // it is there, and somebody wants to go on with it
+    sync: i32 = -1            // the line whose time comes next, or -1
+    tapped: bool = false      // some line got its time that way
+    filter: str = ""
+    folded: bool = false      // the list of songs is out of the way
+    narrow: bool = false      // the window is too small for it
+    target: i32 = 0           // the song, section, rhyme or take that a menu is about
+    loop_target: bool = false // that menu was the one of a section
+    menu_at: i32 = 0          // what sounded when it opened
+    // Undo for what a text field cannot undo
+    gone: Option<Session> = .None
+    gone_at: u64 = 0
+    back: Option<Session> = .None // the song before its times, its beat or its takes changed
+    trash: Vec<str> = []      // files of deleted takes. They go when the app closes
+    memory: Vec<Past> = []    // texts around every change by a button, with their times
+    saved_file: str = ""
+    // The rhyme panel. It follows the lyrics (0), keeps pinned words (1) or uses typed ones (2).
+    hold: i32 = 0
+    held: str = ""
+    picked: i32 = 0           // a line whose end was chosen while the caret stays in one line
+    picked_on: i32 = 0
+    source: str = ""          // says where the words come from
+    chips: Vec<Chip> = []
+    said: str = ""            // what its search box shows
+    asked: str = ""           // the question that led to these results
+    after: str = ""           // the line as it was when a result had just been inserted
+    look_at: u64 = 0          // when the line changed, or 0
+    typing: bool = false
+    tail: Vec<Heard> = []
+    hits: Hits = Hits {}
+    lines: Vec<Row> = []
+    laid: i32 = -1            // the width these rows were made for
+    tall: i32 = 0
+    widths: Vec<i32> = []     // of every syllable, 0 until measured
+    quick: Vec<u64> = []      // the results that Alt and a digit insert
+    // Recording
+    recording: bool = false
+    lined_up: bool = false
+    rec_from: i32 = 0         // where the beat started
+    rec_in: i32 = 0           // where the voice comes in, about a bar later
+    counting: bool = false    // the beat has not come to that place yet
+    hearing: i32 = -1
+}
+fn demo() -> Library {
+    let text = "[Verse 1]\nHai giờ sáng, thành phố vẫn thức cùng màn đêm\nTiếng xe thưa, câu chữ cứ thế dài thêm\nMẹ nhắn hỏi bao giờ con lại về nhà\nCon gõ rồi xóa, chuyến cuối vừa đi qua\n\n[Hook]\nPhố lên đèn, ai cũng vội vàng về thôi\nRiêng ô cửa bếp còn chờ một mình tôi\nCó những giấc mơ chưa kịp đặt tên\nKẹp trong trang vở, sợ mai này lại quên"
+    let v = Vec.new<Session>()
+    v.push(Session {name:"Thành phố không ngủ", lyrics:move text})
+    Library {songs:move v,version:FORMAT}
+}
+// A new song goes to the top of the list. Until it gets a name its first line stands for it.
+fn add_session(mut lib:Library) {
+    lib.seq += 1
+    put_song(mut lib,0,Session {name:""})
+}
+fn put_song(mut lib:Library,at:u64,move s:Session) {
+    lib.songs.insert(std.num.min(at,lib.songs.len()),move s) ?? ()
+    lib.current=std.num.min(at,lib.songs.len()-1)
+}
+fn remove_song(mut lib:Library,i:u64) -> Session {
+    let old=lib.songs.remove(i) ?? Session {name:""}
+    if lib.songs.is_empty() { add_session(mut lib) }
+    else if lib.current>i || lib.current>=lib.songs.len() { lib.current-=1 }
+    move old
+}
+fn display(s:Session) -> str {
+    if !s.name.trim().is_empty() { return s.name.clone() }
+    for line in s.lyrics.split("\n") {
+        if !line.trim().is_empty() && heading_name(line).is_empty() { return line.trim() }
+    }
+    "Bài mới"
+}
+fn has_take(s:Session,file:str) -> bool {
+    for t in s.takes { if t.file==file { return true } }
+    false
+}
+fn plain_file(name:str) -> bool { !(name.contains("/") || name.contains("\\") || name.contains(":")) }
+fn validate(lib:Library) -> bool {
+    if lib.current >= lib.songs.len() { return false }
+    for item in lib.songs {
+        if !plain_file(item.file) { return false }
+        for t in item.takes { if !plain_file(t.file) { return false } }
+    }
+    true
+}
+// Named marks become headings with a time. One that cannot, because its line has a heading
+// already, is written down in the notes, so nothing gets lost.
+fn migrate(mut s:Session) {
+    if s.cues.is_empty() { return }
+    let lines=s.lyrics.split("\n")
+    let times=Vec.filled(lines.len(),-1i32)
+    let shift=0i32
+    let used=Vec.new<i32>()
+    let left=""
+    // From top to bottom, so that every insertion moves only what follows.
+    let n=lines.len().to_i32()
+    for row in 1..=n {
+        for cue in s.cues {
+            if std.num.clamp(cue.line,1,n)!=row { continue }
+            if used.contains(row) { left.push("Mốc cũ: ${cue.name} · ${precise(cue.ms)} · dòng $row\n"); continue }
+            used.push(row)
+            let at=(row-1+shift).to_u64()
+            if heading_name(lines[at]).is_empty() {
+                lines.insert(at,"[${cue.name.replace("[","(").replace("]",")")}]") ?? ()
+                times.insert(at,cue.ms) ?? ()
+                shift+=1
+            } else { times[at]=cue.ms }
+        }
+    }
+    s.lyrics=std.text.join(lines,"\n")
+    s.times=move times
+    if !left.is_empty() { s.notes=if s.notes.is_empty() { left.clone() } else { "${s.notes}\n$left" } }
+    s.cues.clear()
+}
+// What a file says, or nothing when another program does not let go of it.
+fn read_patiently(path:str) -> Option<str> needs { std.sys.Fs,std.sys.Clock } {
+    for _ in 0..20 {
+        try { return .Some(std.sys.Fs.read_text(path)?) }
+        catch { std.sys.IoError { .. } => std.time.sleep(std.time.millis(100)), std.Malformed { .. } => { return .Some("") } }
+    }
+    .None
+}
+fn parse_lib(base:str,name:str,text:str) -> Option<Library> needs { Win } {
+    let lib:Library = std.json.decode<Library>(text) ?? Library {songs:[]}
+    if !validate(lib) { return .None }
+    if lib.version<FORMAT {
+        // The file as the older version left it stays beside the new one.
+        Win.keep(SPARE_FILE,1,std.path.join(base,name),std.path.join(base,"sessions-v6.json"),"")
+        for s in mut lib.songs { migrate(mut s) }
+        lib.version=FORMAT
+    }
+    .Some(move lib)
+}
+// The songs. note says what went wrong on the way.
+fn open_lib(base:str,mut note:str) -> Option<Library> needs { Win,std.sys.Fs,std.sys.Clock } {
+    let path = std.path.join(base,"sessions.json")
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(demo()) }
+    let .Some(text) = read_patiently(path) else {
+        note="Không mở được sessions.json\nChương trình khác đang giữ tệp này. Đóng chương trình đó hoặc khởi động lại máy, rồi mở lại VẦN."
+        return .None
+    }
+    if (std.json.decode<Library>(text) ?? Library {songs:[]}).version>FORMAT {
+        note="Bài được lưu bằng bản VẦN mới hơn\nHãy mở bản VẦN mới nhất để viết tiếp. Bản này không đụng tới bài nào."
+        return .None
+    }
+    let found=parse_lib(base,"sessions.json",text)
+    if found is .Some(_) { return move found }
+    // The file is damaged. It is kept, and the newest copy that can be read takes its place.
+    let day=today()%7
+    for k in 0..8u64 {
+        let name=if k==0 { "previous.json" } else { "backup-${(day+8-k)%7+1}.json" }
+        let copy=parse_lib(base,name,std.sys.Fs.read_text(std.path.join(base,name)) ?? "")
+        if copy is .Some(_) {
+            Win.keep(SPARE_FILE,0,path,std.path.join(base,"sessions-hong.json"),"")
+            note="Đã mở bản lưu gần nhất\nTệp sessions.json bị hỏng nên không đọc được. Tệp hỏng vẫn còn trong thư mục dữ liệu, tên là sessions-hong.json."
+            return move copy
+        }
+    }
+    note="Không đọc được sessions.json\nDữ liệu trong $base được giữ nguyên."
+    .None
+}
+fn remove_file(path:str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+// Another program, a virus scanner for one, may hold the file for a moment. The main loop then
+// tries again. Only so many misses in a row are worth a message.
+const MISSES:i32 = 5
+// The songs go to the disk while the window goes on. The file as it was stays as previous.json.
+fn commit(mut a:Studio) needs { Win } {
+    Win.keep(SONG_FILE,0,std.path.join(a.base,"sessions.json"),std.path.join(a.base,"previous.json"),std.json.encode(a.lib))
+    a.dirty=false
+    a.saving=true
+}
+// Whether the last save has come to an end. One that failed leaves the songs to be saved again.
+fn landed(mut a:Studio,wait:i32) -> bool needs { Win } {
+    if !a.saving { return true }
+    let r=Win.kept(SONG_FILE,wait)
+    if r==1 { return false }
+    a.saving=false
+    if r==0 { a.misses=0 } else { a.dirty=true; a.misses+=1 }
+    true
+}
+// Before the end, and before the songs are read again, everything has to be there.
+fn commit_now(mut a:Studio) -> bool needs { Win,std.sys.Clock } {
+    for _ in 0..12 {
+        if !landed(mut a,20000) { return false }
+        if a.dirty { commit(mut a); if !landed(mut a,20000) { return false } }
+        if !a.dirty { return true }
+        std.time.sleep(std.time.millis(80))
+    }
+    false
+}
+// Keep how the lyrics were, before a big change or after a while of writing.
+fn keep_version(mut s:Session,when:str) {
+    if s.lyrics.trim().is_empty() { return }
+    if !s.past.is_empty() && s.past[s.past.len()-1].lyrics==s.lyrics { return }
+    s.past.push(Past {when:when.clone(),lyrics:s.lyrics.clone(),times:s.times.clone()})
+    if s.past.len()>15 { let _=s.past.remove(0) ?? Past {when:"",lyrics:""} }
+}
+
+// ---- Files for other programs ----------------------------------------------
+// False when it certainly failed. A virus scanner may still look at a file that has been written.
+fn write_out(path:str,text:str) -> bool needs { Win } {
+    Win.keep(TEXT_FILE,0,path,"",text)
+    Win.kept(TEXT_FILE,400)!=2
+}
+fn timecode(ms:i32) -> str {
+    let minutes = ms/60000
+    let sec = ms/1000%60
+    if sec<10 { "$minutes:0$sec" } else { "$minutes:$sec" }
+}
+// The running clock shows tenths. More digits would only blur while playing.
+fn clock(ms:i32) -> str { "${timecode(ms)}.${ms/100%10}" }
+fn precise(ms:i32) -> str {
+    let base = timecode(ms)
+    let rest = ms%1000
+    if rest<10 { "$base.00$rest" } else if rest<100 { "$base.0$rest" } else { "$base.$rest" }
+}
+fn two(n:i32) -> str { if n<10 { "0$n" } else { "$n" } }
+fn as_lrc(s:Session,score:Score) -> str {
+    let out="[ti:${display(s)}]\r\n"
+    let body=s.lyrics.split("\n")
+    for i in 0..std.num.min(body.len(),score.lines.len()) {
+        if score.lines[i].kind!=LYRIC || time_at(s.times,i)<0 { continue }
+        let t=s.times[i]
+        out.push("[${two(t/60000)}:${two(t/1000%60)}.${two(t/10%100)}]${body[i].trim()}\r\n")
+    }
+    out
+}
+fn as_srt(s:Session,score:Score,duration:i32) -> str {
+    let out=""
+    let n=0i32
+    let body=s.lyrics.split("\n")
+    for i in 0..std.num.min(body.len(),score.lines.len()) {
+        if score.lines[i].kind!=LYRIC || time_at(s.times,i)<0 { continue }
+        let t=s.times[i]
+        let next=next_time(s.times,t)
+        let end=if next>t { std.num.min(next,t+8000) } else if duration>t { std.num.min(duration,t+4000) } else { t+4000 }
+        n+=1
+        out.push("$n\r\n${srt_time(t)} --> ${srt_time(end)}\r\n${body[i].trim()}\r\n\r\n")
+    }
+    out
+}
+fn srt_time(t:i32) -> str {
+    let ms=t%1000
+    "${two(t/3600000)}:${two(t/60000%60)}:${two(t/1000%60)},${if ms<10 { "00$ms" } else if ms<100 { "0$ms" } else { "$ms" }}"
+}
+// The lyrics without the blanks that gather at the ends of lines.
+fn tidy(lyrics:str) -> str {
+    let out=""
+    for line in lyrics.split("\n") {
+        if !out.is_empty() || !line.trim().is_empty() { out.push(std.text.trim_end(line)); out.push("\n") }
+    }
+    std.text.trim_end(out)
+}
+
+test "songs stay independent through JSON and deletion" {
+    let lib = demo()
+    lib.songs[0].track = "Mưa.mp3"
+    lib.songs[0].file = "1.mp3"
+    add_session(mut lib)
+    assert lib.current==0 && display(lib.songs[0])=="Bài mới" && lib.songs[1].file=="1.mp3"
+    lib.songs[0].lyrics = "[Hook]\nĐêm nay\nMây bay"
+    assert display(lib.songs[0])=="Đêm nay"
+    let copy = std.json.decode<Library>(std.json.encode(lib))?
+    assert copy.current == 0 && copy.songs[1].track == "Mưa.mp3" && copy.songs[0].lyrics == "[Hook]\nĐêm nay\nMây bay"
+    add_session(mut copy)
+    let old=remove_song(mut copy,1)
+    assert display(old)=="Đêm nay" && copy.songs.len()==2 && copy.current==0
+    put_song(mut copy,1,move old)
+    assert display(copy.songs[1])=="Đêm nay" && copy.current==1 && copy.songs[2].file=="1.mp3"
+    let _=remove_song(mut copy,0)
+    assert copy.current==0 && display(copy.songs[0])=="Đêm nay"
+    let _=remove_song(mut copy,0)
+    let _=remove_song(mut copy,0)
+    assert copy.songs.len()==1 && copy.songs[0].lyrics==""
+}
+test "data of the first release loads" {
+    let raw = r#"{"songs":[{"name":"Bản cũ","lyrics":"Xin chào","file":"1.mp3","track":"A.mp3","repeat":true}],"current":0,"seq":2}"#
+    let lib = std.json.decode<Library>(raw)?
+    assert lib.songs[0].cues.is_empty() && lib.songs[0].times.is_empty() && lib.songs[0].repeat
+    assert lib.tab==1 && lib.tone==0 && lib.volume==80 && lib.version==0 && validate(lib)
+}
+test "old marks become headings with a time and nothing is lost" {
+    let s=Session {name:"T",lyrics:"A\nB\nC\nD"}
+    s.cues=[Cue {name:"Verse",ms:500,line:1},Cue {name:"Hook",ms:9000,line:3},Cue {name:"Hook 2",ms:20000,line:3}]
+    migrate(mut s)
+    assert s.lyrics=="[Verse]\nA\nB\n[Hook]\nC\nD" && s.cues.is_empty()
+    assert s.times.len()==6 && s.times[0]==500 && s.times[3]==9000 && s.times[4]== -1
+    assert s.notes.contains("Hook 2") && s.notes.contains("0:20.000")
+}
+test "clocks" { assert timecode(123500)=="2:03" && clock(61980)=="1:01.9" && precise(230190)=="3:50.190" }

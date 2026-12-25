@@ -1,0 +1,60 @@
+namespace van
+test "a code is found in whatever people send" {
+    let want="59X56VHNF38VX7FM"
+    for text in ["59X5-6VHN-F38V-X7FM","59x56vhnf38vx7fm"," 59X5 6VHN F38V X7FM ","Mã VẦN của bạn: 59X5-6VHN-F38V-X7FM\nMở VẦN rồi dán mã này vào.","Gửi bạn 59X5 – 6VHN – F38V – X7FM nha","(59X5.6VHN.F38V.X7FM)","S9X5-GUHN-F3BV-X7FM"] {
+        assert code_text(find_code(text))==want
+    }
+    for text in ["","Mã đâu rồi","59X5-6VHN-F38V","59X5-6VHN-F38V-X7FM2","A59X5-6VHN-F38V-X7FM","59X5-6VHO-F38V-X7FM"] { assert find_code(text).is_empty() }
+    // A mistake is still shown, but a right code further on goes first.
+    assert !well_formed(find_code("59X5-6VHN-F38V-X7FN")) && find_code("59X5-6VHN-F38V-X7FN").len()==16
+    assert code_text(find_code("cũ 59X5-6VHN-F38V-X7FN, mới 59X5-6VHN-F38V-X7FM"))==want
+}
+test "one wrong symbol never passes" {
+    let cells=find_code("59X5-6VHN-F38V-X7FM")
+    assert well_formed(cells) && number_of(cells)==0
+    for i in 0..CODE_SIZE {
+        for v in 0..20u64 {
+            let other=cells.clone()
+            other[i]=v
+            assert well_formed(other)==(v==cells[i])
+        }
+    }
+}
+// Codes that were made for this test. No program knows them.
+fn test_table() -> Vec<u8> {
+    let out=Vec.new<u8>()
+    for n in [4u32,2,0,3,0,3,1,30] { for k in 0..4u32 { out.push((n>>(k*8)&255).to_u8()) } }
+    for b in [69u8,39,184,167,108,70,115,98] { out.push(b) }
+    for _ in 0..8 { out.push(0u8) }
+    for b in [190u8,0,59,106,191,230,103,241] { out.push(b) }
+    for b in [108u8,23,63,115,234,171,52,26] { out.push(b) }
+    move out
+}
+fn test_proof(k:u64) -> Vec<u8> { let t=test_table(); let out=Vec.new<u8>(); for i in 0..8u64 { out.push(t[32+k*8+i]) }; move out }
+test "a code is right, wrong, blocked, unknown or mistyped" {
+    let t=test_table()
+    let v=judge(t,find_code("59X56VHNF38VX7FM"),test_proof(0))
+    assert v.kind==RIGHT_CODE && v.number==0 && v.days==0
+    assert judge(t,find_code("59X56VHNF38VX7FM"),test_proof(2)).kind==WRONG && judge(t,find_code("59X56VHNF38VX7FM"),[]).kind==WRONG
+    assert judge(t,find_code("J4FR7CV7M7RX9PTM"),test_proof(1)).kind==BLOCKED
+    assert judge(t,find_code("VT2FJ463H8RK66R8"),test_proof(2)).number==2
+    let last=judge(t,find_code("8JJ4H4487M46H26X"),test_proof(3))
+    assert last.kind==RIGHT_CODE && last.days==30
+    assert judge(t,find_code("PMCHMCJ383CV47XR"),[]).kind==UNKNOWN && judge(t,find_code("59X56VHNF38VX7FN"),[]).kind==TYPO && judge(t,[],[]).kind==TYPO
+}
+test "a trial starts once and the clock cannot be turned back" {
+    let l=License {}
+    let trial=Verdict {kind:RIGHT_CODE,number:3,days:30}
+    assert activate(mut l,"8JJ4H4487M46H26X",trial,20000).kind==RIGHT_CODE && l.since==20000
+    assert days_left(trial,l.since,day_of(l,20000))==30 && days_left(trial,l.since,day_of(l,20029))==1 && days_left(trial,l.since,day_of(l,20030))==0
+    l.seen=20029
+    assert days_left(trial,l.since,day_of(l,19000))==1
+    // Entered again later it goes on from its first day, and then it is over.
+    assert activate(mut l,"8JJ4H4487M46H26X",trial,20029).kind==RIGHT_CODE && l.since==20000 && l.trials.len()==1
+    assert activate(mut l,"8JJ4H4487M46H26X",trial,20031).kind==OVER && l.seen==20029
+    // Another code without an end opens the app again.
+    assert activate(mut l,"59X56VHNF38VX7FM",Verdict {kind:RIGHT_CODE},20031).kind==RIGHT_CODE && l.code=="59X56VHNF38VX7FM" && l.seen==20031
+    let copy=std.json.decode<License>(std.json.encode(l))?
+    assert copy.code==l.code && copy.trials.len()==1
+    assert std.json.decode<License>("{}")?.code==""
+}

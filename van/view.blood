@@ -1,0 +1,522 @@
+namespace van
+// How the window looks. Every frame describes all of it again; C repaints only what changed.
+const GOLD:i32 = 0xffd351
+const INK:i32 = 0x0c0d11          // the window, and wells inside a card
+const PAPER:i32 = 0x14151b        // a card
+const TILE:i32 = 0x1e2028         // something to click on a card
+const WHITE:i32 = 0xf5f5f7
+const MUTED:i32 = 0x9ea2af
+const FAINT:i32 = 0x757a88
+const EDGE:i32 = 0x282a33
+const LIFTED:i32 = 0x343743
+const MINT:i32 = 0x6fe3c2
+const MINT_DIM:i32 = 0x1b3632
+const GOLD_DIM:i32 = 0x3a3220
+const RED:i32 = 0xff6b5e
+const BARE:i32 = -1               // paints nothing, only takes the click
+// Letters: see van.h.
+const REGULAR:i32 = 0
+const SEMIBOLD:i32 = 1
+const LOGO:i32 = 2
+const ICONS:i32 = 3
+const MEDIUM:i32 = 4
+const BOLD:i32 = 5
+const STEADY:i32 = 8
+const SPACED:i32 = 16
+const BAR:i32 = 56                // height of the top bar
+const RAIL:i32 = 236              // width of the list of songs
+const GAP:i32 = 10
+
+// ---- Parts -----------------------------------------------------------------
+fn btn(id:i32,x:i32,y:i32,w:i32,h:i32,bg:i32,fg:i32,label:str,style:i32,size:i32) needs { Win } {
+    let hot=if bg==GOLD { 0xffe28c } else if bg==GOLD_DIM { 0x544826 } else if bg==MINT_DIM { 0x28504a } else { Win.mix(bg,WHITE,26) }
+    Win.box(x,y,w,h,std.num.min(10,h/3),Win.glow(id,bg,hot),id)
+    Win.text(x+2,y,w-4,h,size,style,fg,1,label)
+}
+// An icon and a word in one button.
+fn labelled(id:i32,x:i32,y:i32,h:i32,bg:i32,fg:i32,icon:str,label:str) -> i32 needs { Win } {
+    let w=Win.measure(13,SEMIBOLD,label)+46
+    Win.box(x,y,w,h,10,Win.glow(id,bg,Win.mix(bg,WHITE,26)),id)
+    Win.text(x+10,y,20,h,14,ICONS,fg,1,icon)
+    Win.text(x+36,y,w-38,h,13,SEMIBOLD,fg,0,label)
+    w
+}
+// An icon without a button around it until the pointer comes near.
+fn ghost(id:i32,x:i32,y:i32,w:i32,h:i32,under:i32,fg:i32,icon:str,size:i32) needs { Win } {
+    let lit=Win.glow(id,0,255)
+    if lit==0 { Win.box(x,y,w,h,8,BARE,id) } else { Win.box(x,y,w,h,8,Win.mix(under,LIFTED,lit),id) }
+    Win.text(x,y,w,h,size,ICONS,Win.glow(id,fg,WHITE),1,icon)
+}
+fn card(x:i32,y:i32,w:i32,h:i32) needs { Win } { Win.frame(x,y,w,h,14,0x20222a,PAPER,PAPER,0) }
+fn keycap(x:i32,y:i32,label:str) -> i32 needs { Win } {
+    let w=std.num.max(26,Win.measure(12,SEMIBOLD,label)+16)
+    Win.box(x,y+2,w,24,6,0x08090b,0)
+    Win.frame(x,y,w,24,6,0x3d404c,0x2a2d37,0x2a2d37,0)
+    Win.text(x,y,w,24,12,SEMIBOLD,0xdcdee6,1,label)
+    x+w+5
+}
+// What dances to the beat moves 60 times a second. Only the beam needs every screen refresh.
+fn beat_step(a:Studio) -> i32 { a.position/16*16 }
+// The height of a dancing bar. It jumps up with a hit and sinks back within a sixth of a second.
+fn bounce(tall:i32,moment:i32) -> i32 needs { Win } {
+    let loud=0i32
+    for k in 0..4i32 { loud=std.num.max(loud,Win.loudness(moment-k*42)*(20-k*4)/20) }
+    tall*loud/1000
+}
+// The bars of the logo dance to the beat. moment is the position, or -1 while it rests.
+fn logo(x:i32,y:i32,moment:i32) needs { Win } {
+    let bars=[8i32,18,13,24,15,8]
+    for i in 0..6u64 {
+        let d=bars[i]
+        if moment>=0 { d=4+bounce(d+4,moment-i.to_i32()*50) }
+        Win.fill(x+i.to_i32()*5,y-d/2,3,d,2,0xffe487,0xffbe35,0,0)
+    }
+}
+fn moment_of(a:Studio) -> i32 { if a.playing { beat_step(a) } else { -1 } }
+
+// ---- Top bar ---------------------------------------------------------------
+fn side(a:Studio) -> i32 needs { Win } { Win.ease(0,if a.folded { 0 } else { RAIL }) }
+// While the list slides, the text field only moves. It gets its new width once, at the end:
+// this much is missing until then.
+fn slack(a:Studio) -> i32 needs { Win } {
+    if side(a)==(if a.folded { 0 } else { RAIL }) { 0 } else { RAIL-side(a) }
+}
+fn window_buttons(w:i32) needs { Win } {
+    ghost(SHUT,w-50,0,50,36,INK,MUTED,"\u{e8bb}",10)
+    ghost(MAXIMIZE,w-96,0,46,36,INK,MUTED,if Win.metric(12)==1 { "\u{e923}" } else { "\u{e922}" },10)
+    ghost(MINIMIZE,w-142,0,46,36,INK,MUTED,"\u{e921}",10)
+}
+fn top_bar(a:Studio,w:i32) needs { Win } {
+    Win.box(0,0,w,1,0,0x24262e,0)
+    ghost(SIDEBAR,12,10,36,36,INK,MUTED,"\u{e700}",15)
+    Win.tip("Danh sách bài\tCtrl + B")
+    logo(60,28,moment_of(a))
+    Win.text(98,8,90,40,20,LOGO,WHITE,0,"VẦN")
+    window_buttons(w)
+    let right=w-160
+    ghost(VIEW_MENU,right-36,10,36,36,INK,MUTED,"\u{e712}",16)
+    Win.tip("Cỡ chữ, màu vần, bản cũ, phím tắt")
+    right-=42
+    let e=Win.measure(13,SEMIBOLD,"Xuất")+46
+    let _=labelled(EXPORT,right-e,11,34,TILE,WHITE,"\u{e898}","Xuất")
+    right-=e+8
+    let s=Win.measure(13,SEMIBOLD,"Tập diễn")+46
+    let _=labelled(STAGE,right-s,11,34,if a.stage { GOLD_DIM } else { TILE },if a.stage { GOLD } else { WHITE },"\u{e740}",if a.stage { "Viết tiếp" } else { "Tập diễn" })
+    Win.tip("Chữ lớn chạy theo beat\tF5")
+    right-=s+14
+    right-=newer_button(a,right)
+    let lost=a.misses>=MISSES
+    let color=if lost { RED } else if a.dirty || a.saving { GOLD } else { 0x5fd3a6 }
+    let status=if lost { "Chưa lưu được" } else if a.dirty || a.saving { "Đang lưu" } else { "Đã lưu" }
+    let sw=Win.measure(12,MEDIUM,status)
+    if right-sw>560 {
+        Win.box(right-sw-14,25,7,7,4,color,0)
+        Win.text(right-sw,11,sw+2,34,12,MEDIUM,FAINT,0,status)
+        right-=sw+30
+    }
+    let x=RAIL+GAP+6
+    if a.stage || a.help {
+        Win.place(F_TITLE,0,0,0,0)
+        Win.text(x+3,10,right-x,40,19,SEMIBOLD,WHITE,0,display(a.lib.songs[song(a)]))
+    } else { Win.place(F_TITLE,x,13,right-x,30) }
+}
+
+// ---- Songs -----------------------------------------------------------------
+fn matches(s:Session,filter:str) -> bool {
+    filter.is_empty() || std.text.lower(s.name).contains(filter) || std.text.lower(s.lyrics).contains(filter) || std.text.lower(s.track).contains(filter)
+}
+fn found_songs(a:Studio) -> Vec<u64> {
+    let out=Vec.new<u64>()
+    for i in 0..a.lib.songs.len() { if matches(a.lib.songs[i],a.filter) { out.push(i) } }
+    move out
+}
+const ROW_H:i32 = 58
+fn sidebar(a:Studio,h:i32) needs { Win } {
+    let shift=side(a)-RAIL
+    if shift<= -RAIL { Win.place(F_FILTER,0,0,0,0); return }
+    let x=shift+12
+    let wide=RAIL-16
+    let word=Win.measure(14,SEMIBOLD,"Bài mới")
+    Win.box(x,BAR+2,wide,40,10,Win.glow(NEW_SONG,GOLD,0xffe28c),NEW_SONG)
+    Win.text(x+(wide-word)/2-14,BAR+2,20,40,13,ICONS,INK,1,"\u{e710}")
+    Win.text(x+(wide-word)/2+14,BAR+2,word+4,40,14,SEMIBOLD,INK,0,"Bài mới")
+    Win.tip("Bài mới\tCtrl + N")
+    let y=BAR+52
+    let lit=Win.ease(6,if Win.metric(9)==F_FILTER { 255 } else { 0 })
+    let many=a.lib.songs.len()>3 || !a.filter.is_empty()
+    if many {
+        Win.frame(x,y,wide,34,10,Win.mix(0x20222a,0x9a8038,lit),INK,INK,0)
+        Win.text(x+8,y,22,34,12,ICONS,FAINT,1,"\u{e721}")
+        Win.place(F_FILTER,x+34,y+6,wide-44,22)
+        Win.claim(F_FILTER,x,y,wide,34)
+        y+=44
+    } else { Win.place(F_FILTER,0,0,0,0) }
+    let list=found_songs(a)
+    let height=h-y-GAP
+    let off=Win.pane(0,x,y,wide+8,height,list.len().to_i32()*ROW_H)
+    for k in 0..list.len() {
+        let top=k.to_i32()*ROW_H
+        if top+ROW_H<off || top>off+height { continue }
+        song_row(a,list[k],x,y+top,wide)
+    }
+    Win.pane_end(0,INK)
+    if list.is_empty() { Win.text(x,y+20,wide,24,13,REGULAR,MUTED,1,"Không có bài nào khớp") }
+}
+fn song_row(a:Studio,i:u64,x:i32,y:i32,w:i32) needs { Win } {
+    let id=ROWS+i.to_i32()
+    let cur=i==song(a)
+    Win.box(x,y,w,ROW_H-4,11,if cur { 0x23221f } else { Win.glow(id,INK,0x1a1c23) },id)
+    let has= !a.lib.songs[i].track.is_empty()
+    let color=if cur { GOLD } else { Win.glow(id,FAINT,0xc9ccd6) }
+    Win.box(x+9,y+11,32,32,9,if cur { GOLD_DIM } else { TILE },0)
+    if cur && a.playing {
+        for k in 0..4i32 {
+            let d=3+bounce(15,beat_step(a)-k*70)
+            Win.box(x+16+k*5,y+35-d,3,d,1,GOLD,0)
+        }
+    } else { Win.text(x+9,y+11,32,32,14,ICONS,color,1,if has { "\u{e8d6}" } else { "\u{e70f}" }) }
+    Win.text(x+52,y+6,w-62,24,14,MEDIUM,if cur { 0xffe08a } else { WHITE },0,display(a.lib.songs[i]))
+    let info=if has { beat_name(a.lib.songs[i].track) } else { "Chưa có beat" }
+    Win.text(x+52,y+28,w-62,20,12,REGULAR,FAINT,0,info)
+}
+
+// ---- The page --------------------------------------------------------------
+fn page_card(a:Studio,x:i32,y:i32,w:i32,h:i32) needs { Win } {
+    card(x,y,w,h)
+    Win.claim(F_LYRICS,x,y,w,h)
+    let info=if a.score.rows==0 { "" } else if w>620 { "${a.score.rows} dòng · ${a.score.syllables} tiếng" } else { "${a.score.rows} dòng" }
+    let room=Win.measure(12,MEDIUM,info)+20
+    if a.recording {
+        // The count is close to the words, where a singer looks.
+        let say=if a.counting { take_label(a) } else { "Đang thu ${take_label(a)}" }
+        room=Win.measure(14,SEMIBOLD+STEADY,say)+42
+        Win.box(x+w-room-14,y+10,room,32,10,0x5a2526,0)
+        Win.box(x+w-room-2,y+21,10,10,5,RED,0)
+        Win.text(x+w-room+16,y+10,room-24,32,14,SEMIBOLD+STEADY,WHITE,0,say)
+    } else { Win.text(x+w-room-10,y+10,room,32,12,MEDIUM,FAINT,2,info) }
+    // One chip for every section, and one that adds another.
+    let at=x+14
+    let end=x+w-room-24
+    let here=if a.line>0 && a.line.to_u64()<=a.score.lines.len() { a.score.lines[a.line.to_u64()-1].part } else { 0 }
+    let add=Win.measure(13,SEMIBOLD,"Đoạn")+42
+    for k in 0..a.score.parts.len() {
+        let p=a.score.parts[k].name.clone()
+        if p.is_empty() || k>90 { continue }
+        let wide=std.num.min(130,Win.measure(13,MEDIUM,p)+30)
+        if at+wide+add+8>end { break }
+        let id=PARTS+k.to_i32()
+        let on=k==here
+        Win.box(at,y+11,wide,30,10,if on { Win.mix(PAPER,a.score.parts[k].color,46) } else { Win.glow(id,PAPER,TILE) },id)
+        Win.box(at+10,y+23,6,6,3,a.score.parts[k].color,0)
+        Win.text(at+22,y+11,wide-26,30,13,MEDIUM,if on { WHITE } else { Win.glow(id,MUTED,WHITE) },0,p)
+        at+=wide+4
+    }
+    Win.box(at,y+11,add,30,10,Win.glow(SECTION_MENU,TILE,LIFTED),SECTION_MENU)
+    Win.text(at+9,y+11,16,30,10,ICONS,GOLD,1,"\u{e710}")
+    Win.text(at+31,y+11,add-32,30,13,SEMIBOLD,GOLD,0,"Đoạn")
+    Win.tip("Thêm Verse, Hook, Bridge…\tCtrl + M")
+    Win.box(x+14,y+51,w-28,1,0,0x20222a,0)
+    // Lines of lyrics are short. On a wide window the page stays narrow enough to read across.
+    let wide=std.num.min(w-8,960)
+    Win.page(x+4+(w-8-wide)/2,y+58,wide,h-66,slack(a),if a.duration>0 { 1 } else { 0 },if a.playing { 1 } else { 0 })
+}
+
+// ---- The player ------------------------------------------------------------
+fn dock_height(a:Studio) -> i32 { if a.duration>0 { 132 } else { 60 } }
+fn wave_left(a:Studio) -> i32 needs { Win } { (if a.stage || a.help { 0 } else { side(a) })+GAP+18 }
+fn wave_wide(a:Studio) -> i32 needs { Win } { Win.metric(0)-wave_left(a)-GAP-18 }
+fn seek_time(a:Studio,x:i32) -> i32 needs { Win } {
+    let w=std.num.max(1,wave_wide(a))
+    let k=std.num.clamp(x-wave_left(a),0,w)
+    (k.to_i64()*a.duration.to_i64()/w.to_i64()).to_i32()
+}
+fn wave_x(ms:i32,w:i32,duration:i32) -> i32 { (w.to_i64()*ms.to_i64()/duration.to_i64()).to_i32() }
+// What a drag on the wave would select now.
+fn drawn_range(a:Studio) -> Range needs { Win } {
+    if Win.metric(6)==0 { return Range {} }
+    let i=song(a)
+    let snap= !a.lib.loose && Win.metric(15)==0
+    let r=loop_range(a)
+    let edge=Win.metric(8)
+    let out=Range {}
+    if edge==HANDLE_A || edge==HANDLE_B {
+        let delta=seek_time(a,Win.metric(2))-seek_time(a,Win.metric(7))
+        let span=std.num.min(200,r.end-r.start)
+        if edge==HANDLE_A { out=Range {start:std.num.clamp(r.start+delta,0,r.end-span),end:r.end,on:true} }
+        else { out=Range {start:r.start,end:std.num.clamp(r.end+delta,r.start+span,a.duration),on:true} }
+    } else { out=drag_range(seek_time(a,Win.metric(7)),seek_time(a,Win.metric(2)),a.duration) }
+    if snap { snap_range(a.lib.songs[i],out,a.duration) } else { out }
+}
+fn shown_range(a:Studio) -> Range needs { Win } {
+    if Win.metric(5)==WAVE {
+        let r=drawn_range(a)
+        if r.on { return r }
+    }
+    loop_range(a)
+}
+fn drag_ms(a:Studio,ms:i32,x:i32) -> i32 needs { Win } {
+    let w=std.num.max(1,wave_wide(a))
+    let delta=((x-Win.metric(7)).to_i64()*a.duration.to_i64())/w.to_i64()
+    std.num.clamp(ms.to_i64()+delta,0i64,a.duration.to_i64()-1).to_i32()
+}
+// Sections stand on the wave as flags: click to go there, drag to move their time.
+fn flags(a:Studio,x:i32,y:i32,w:i32,h:i32) needs { Win } {
+    let taken=x-20
+    for k in 0..a.score.parts.len() {
+        let t=a.score.parts[k].time
+        if t<0 || t>=a.duration || a.score.parts[k].name.is_empty() { continue }
+        let id=FLAGS+k.to_i32()
+        let moving=Win.metric(5)==id && Win.metric(6)==1
+        if moving { t=drag_ms(a,t,Win.metric(4)) }
+        let color=a.score.parts[k].color
+        let p=x+wave_x(t,w,a.duration)
+        let name=if moving { precise(t) } else { a.score.parts[k].name.clone() }
+        let wide=std.num.min(120,Win.measure(11,SEMIBOLD,name)+14)
+        Win.box(p,y-2,2,h+2,0,Win.mix(PAPER,color,150),0)
+        let left=std.num.min(p,x+w-wide)
+        if left<taken+3 && !moving { Win.box(p-3,y-16,8,16,4,color,id); continue }
+        Win.box(left,y-19,wide,18,5,Win.glow(id,Win.mix(PAPER,color,60),Win.mix(PAPER,color,120)),id)
+        Win.text(left+2,y-19,wide-4,18,11,SEMIBOLD,Win.mix(color,WHITE,90),1,name)
+        Win.tip("Bấm để tới đoạn này, kéo để đổi giờ")
+        taken=left+wide
+    }
+}
+fn waveform(a:Studio,y:i32) needs { Win } {
+    let x=wave_left(a)
+    let w=wave_wide(a)
+    let half=22i32
+    let mid=y+half
+    let at=(w.to_i64()*256*a.position.to_i64()/a.duration.to_i64()).to_i32()
+    Win.box(x-4,y-20,w+8,half*2+36,5,BARE,WAVE)
+    let r=shown_range(a)
+    let lo=wave_x(r.start,w,a.duration)
+    let hi=wave_x(r.end,w,a.duration)
+    if r.end>0 { Win.box(x+lo,y-1,std.num.max(1,hi-lo),half*2+2,0,if r.on { 0x1d3733 } else { 0x23252d },0) }
+    // A ruler of bars. Every fourth one is taller, and where they get crowded only some show.
+    let i=song(a)
+    let len=bar_length(a.lib.songs[i])
+    if len>0.0 {
+        let every=1i32
+        while len*every.to_f64()*w.to_f64()/a.duration.to_f64()<9.0 { every*=2 }
+        let k=0i32
+        while a.lib.songs[i].bar.to_f64()+len*k.to_f64()<a.duration.to_f64() {
+            let p=x+wave_x((a.lib.songs[i].bar.to_f64()+len*k.to_f64()).to_i32(),w,a.duration)
+            let tall=k%std.num.max(4,every*4)==0
+            Win.box(p,y+half*2+4,1,if tall { 7 } else { 4 },0,if tall { 0x5d6170 } else { 0x3a3d48 },0)
+            k+=every
+        }
+    }
+    let over=Win.metric(3)==WAVE && Win.metric(5)!=WAVE
+    let aim=if over { std.num.clamp(Win.metric(4)-x,0,w) } else { -1 }
+    let state=Win.wave(x,mid,w,half*2,lo,hi,at/256,aim,if r.on { MINT } else { 0 })
+    if state!=1 {
+        Win.box(x,mid,w,2,1,EDGE,0)
+        Win.text(x,mid-24,w,24,12,REGULAR,MUTED,1,if state==0 { "Đang đọc beat…" } else { "Không vẽ được dạng sóng, vẫn bấm để tua được" })
+    }
+    if r.end==0 && Win.metric(3)!=WAVE && a.score.parts.len()<2 && state==1 { Win.text(x,y+half*2+8,w,16,11,REGULAR,FAINT,0,"Kéo trên sóng để lặp một đoạn") }
+    flags(a,x,y,w,half*2)
+    if r.end>0 {
+        // A frame with a grip on either side, as video editors draw what they cut out.
+        let calm=if r.on { MINT } else { MUTED }
+        Win.box(x+lo,y-2,hi-lo,1,0,calm,0)
+        Win.box(x+lo,y+half*2+1,hi-lo,1,0,calm,0)
+        for k in 0..2i32 {
+            let color=Win.glow(HANDLE_A+k,calm,WHITE)
+            let left=x+if k==0 { lo-8 } else { hi }
+            Win.box(left,y-2,8,half*2+4,4,color,HANDLE_A+k)
+            Win.box(if k==0 { left+4 } else { left },y-2,4,half*2+4,0,color,HANDLE_A+k)
+            Win.box(left+3,mid-6,2,12,1,INK,0)
+        }
+    }
+    if a.recording { Win.box(x+wave_x(a.rec_in,w,a.duration)-1,y-2,2,half*2+4,1,RED,0) }
+    Win.beam(x*256+at,y-2,half*2+4,WHITE)
+    if over || (Win.metric(5)==WAVE && Win.metric(6)==1) {
+        let p=std.num.clamp(Win.metric(4),x,x+w)
+        let label=if over { clock(seek_time(a,p)) } else { bars_label(a,r) }
+        let wide=Win.measure(11,SEMIBOLD+STEADY,label)+14
+        let tx=std.num.clamp(p-wide/2,x,x+w-wide)
+        if over { Win.box(p,y,1,half*2,0,0xe2e3ed,0) }
+        Win.box(tx,y+half*2+4,wide,19,6,WHITE,0)
+        Win.text(tx,y+half*2+4,wide,19,11,SEMIBOLD+STEADY,INK,1,label)
+    }
+}
+fn bars_label(a:Studio,r:Range) -> str {
+    let len=bar_length(a.lib.songs[song(a)])
+    if len>0.0 {
+        let n=((r.end-r.start).to_f64()/len).round().to_i32()
+        let near=((r.end-r.start).to_f64()-n.to_f64()*len)
+        if n>0 && near<40.0 && near> -40.0 { return "$n ô nhịp" }
+    }
+    "${precise(r.end-r.start)} giây"
+}
+// Returns its width. right is where it ends.
+fn record_button(a:Studio,right:i32,y:i32,h:i32) -> i32 needs { Win } {
+    let label=if a.counting { take_label(a) } else if a.recording { "Dừng ${take_label(a)}" } else { "Thu" }
+    let w=Win.measure(13,SEMIBOLD+STEADY,label)+44
+    let x=right-w
+    Win.box(x,y,w,h,10,if a.recording { Win.glow(RECORD,0x5a2526,0x743032) } else { Win.glow(RECORD,TILE,0x3a2a2d) },RECORD)
+    Win.tip(if a.recording { "Dừng thu\tCtrl + R" } else if a.duration>0 { "Thu giọng trên beat\tCtrl + R" } else { "Thu nhanh một ý\tCtrl + R" })
+    if a.recording { Win.box(x+15,y+h/2-4,9,9,2,RED,0) } else { Win.box(x+14,y+h/2-5,10,10,5,RED,0) }
+    Win.text(x+32,y,w-36,h,13,SEMIBOLD+STEADY,if a.recording { WHITE } else { 0xffb0a2 },0,label)
+    if a.recording { Win.box(x+5,y+h+2,(w-10)*std.num.min(1000,Win.take(2,0,""))/1000,2,1,RED,0) }
+    w
+}
+fn bpm_text(bpm:i32) -> str { if bpm%10==0 { "${bpm/10} BPM" } else { "${bpm/10}.${bpm%10} BPM" } }
+fn dock(a:Studio,x:i32,y:i32,w:i32,h:i32) needs { Win } {
+    card(x,y,w,h)
+    let i=song(a)
+    if a.duration<=0 {
+        let broken=a.duration<0
+        Win.box(x+8,y+8,w-16-124,h-16,10,Win.glow(OPEN_BEAT,PAPER,TILE),OPEN_BEAT)
+        Win.box(x+16,y+13,34,34,10,GOLD_DIM,0)
+        Win.text(x+16,y+13,34,34,15,ICONS,GOLD,1,"\u{e8d6}")
+        Win.text(x+62,y+9,w-220,24,14,SEMIBOLD,WHITE,0,if !a.coming.file.is_empty() { "Đang chép beat vào VẦN" } else if broken { "Không mở được beat này. Bấm để chọn tệp khác" } else { "Thêm beat để viết cùng nhạc" })
+        Win.text(x+62,y+30,w-220,20,12,REGULAR,MUTED,0,"Bấm để chọn, hoặc kéo tệp mp3, wav, m4a, flac thả vào đây")
+        let _=record_button(a,x+w-12,y+12,h-24)
+        return
+    }
+    // A click on the player lets Space play and pause until something is typed.
+    Win.claim(F_BEAT,x,y,w,h)
+    let top=y+10
+    let on=Win.ease(5,if a.playing { 255 } else { 0 })
+    let loud=if a.playing { Win.loudness(beat_step(a)) } else { 0 }
+    Win.halo(x+16,top,38,38,19,18,0,GOLD,(30+loud*80/1000)*on/255/8*8)
+    Win.box(x+16,top,38,38,19,Win.glow(PLAY,GOLD,0xffe28c),PLAY)
+    Win.tip(if a.playing { "Dừng\tTab" } else { "Phát\tTab" })
+    if a.playing { Win.text(x+16,top,38,38,14,ICONS,INK,1,"\u{f8ae}") } else { Win.text(x+17,top,38,38,14,ICONS,INK,1,"\u{f5b0}") }
+    ghost(REPLAY,x+62,top+2,34,34,PAPER,MUTED,"\u{e892}",14)
+    Win.tip("Phát lại từ đầu đoạn\tShift + Tab")
+    let r=shown_range(a)
+    let looped=r.on || a.lib.songs[i].repeat
+    if looped { Win.box(x+98,top+2,34,34,9,if r.on { MINT_DIM } else { GOLD_DIM },0) }
+    ghost(LOOP_MENU,x+98,top+2,34,34,PAPER,if r.on { MINT } else if looped { GOLD } else { MUTED },"\u{e8ee}",15)
+    Win.tip("Lặp 4, 8, 16 ô nhịp hoặc cả đoạn\tCtrl + L")
+    let time="${clock(a.position)}"
+    let tw=Win.measure(15,SEMIBOLD+STEADY,time)+4
+    Win.text(x+144,top,tw,38,15,SEMIBOLD+STEADY,WHITE,0,time)
+    let total="/ ${timecode(a.duration)}"
+    let dw=Win.measure(13,REGULAR+STEADY,total)+4
+    Win.text(x+146+tw,top,dw,38,13,REGULAR+STEADY,FAINT,0,total)
+    let left=x+160+tw+dw
+    if r.end>0 {
+        let name="${clock(r.start)} – ${clock(r.end)}"
+        let wide=Win.measure(12,SEMIBOLD+STEADY,name)+44
+        let ink=if r.on { MINT } else { MUTED }
+        Win.box(left,top+5,wide,28,9,Win.glow(LOOP_SWITCH,if r.on { MINT_DIM } else { TILE },if r.on { 0x28504a } else { LIFTED }),LOOP_SWITCH)
+        Win.tip(if r.on { "Tạm tắt lặp" } else { "Bật lại lặp" })
+        Win.text(left+10,top+5,wide-40,28,12,SEMIBOLD+STEADY,ink,0,name)
+        Win.box(left+wide-28,top+7,24,24,8,BARE,NO_LOOP)
+        Win.text(left+wide-28,top+7,24,24,9,ICONS,Win.glow(NO_LOOP,ink,WHITE),1,"\u{e711}")
+        Win.tip("Bỏ lặp\tEsc")
+        left+=wide+12
+    }
+    // From right to left: menu, record, volume, tempo.
+    let right=x+w-12
+    ghost(BEAT_MENU,right-34,top+2,34,34,PAPER,MUTED,"\u{e712}",15)
+    right-=42
+    right-=record_button(a,right,top+3,32)+12
+    let quiet_=a.lib.volume==0
+    let slide=84i32
+    Win.box(right-slide-4,top+4,slide+8,30,4,BARE,VOLUME)
+    Win.tip("Âm lượng beat ${a.lib.volume}%")
+    Win.box(right-slide,top+17,slide,4,2,0x33363f,0)
+    Win.box(right-slide,top+17,slide*a.lib.volume/100,4,2,Win.glow(VOLUME,0xa9adba,GOLD),0)
+    Win.box(right-slide+slide*a.lib.volume/100-6,top+13,12,12,6,Win.glow(VOLUME,0xd9dbe4,WHITE),0)
+    ghost(MUTE,right-slide-40,top+3,32,32,PAPER,MUTED,if quiet_ { "\u{e74f}" } else if a.lib.volume<50 { "\u{e993}" } else { "\u{e995}" },15)
+    right-=slide+50
+    let bpm=a.lib.songs[i].bpm
+    let label=if a.tapping { if a.taps.len()<4 { "Bấm theo nhịp ${a.taps.len()}/4" } else { "${bpm_text(bpm)} · bấm tiếp" } } else if bpm<=0 { "BPM" } else { bpm_text(bpm) }
+    let bw=Win.measure(13,SEMIBOLD,label)+24
+    btn(TEMPO,right-bw,top+4,bw,30,if a.tapping { GOLD_DIM } else { TILE },if a.tapping { GOLD } else { 0xd3d6df },label,SEMIBOLD,13)
+    Win.tip("Nhịp của beat: sửa, gõ nhịp, chia ô")
+    right-=bw+16
+    if right-left>70 { Win.text(left,top,right-left,38,13,REGULAR,MUTED,0,beat_name(a.lib.songs[i].track)) }
+    waveform(a,y+72)
+}
+
+// ---- Help ------------------------------------------------------------------
+fn help_view(w:i32,y:i32,h:i32) needs { Win } {
+    let wide=std.num.min(1000,w-40)
+    let x=(w-wide)/2
+    let left:Vec<str> =["Beat","Tab|Phát hoặc dừng, kể cả khi đang gõ","Shift+Tab|Phát lại từ đầu đoạn","Ctrl+L|Bật, tắt lặp","Ctrl+T|Đặt giờ cho dòng này","Ctrl+R|Thu giọng","Ctrl+O|Chọn beat","Space|Như Tab, sau khi bấm vào thanh beat","","Cửa sổ","Ctrl+N|Bài mới","F5|Tập diễn, chữ lớn","Ctrl+B|Ẩn, hiện danh sách bài","Ctrl+S|Lưu ngay (app vẫn tự lưu)","","Tập diễn","← →|Tua 5 giây","↑ ↓|Chuyển câu"]
+    let right:Vec<str> =["Viết","Ctrl+M|Thêm Verse, Hook, Bridge…","Alt+↑ ↓|Đưa dòng lên, xuống","Ctrl+D|Nhân đôi dòng","Ctrl+Z|Hoàn tác","Ctrl+Shift+C|Chép cả bài","Ctrl+= –|Chữ to, nhỏ","Chuột phải|Mở thêm việc cho chữ, dòng, đoạn","","Vần","Alt+1…9|Chèn vần theo số hiện ra khi giữ Alt","Ctrl+F|Tìm vần cho từ bất kỳ","Ctrl+1…5|1, 2, 3, 4 chữ hoặc Hợp ý","Esc|Quay lại theo dòng đang viết","","Khớp lời","Enter|Câu sáng vừa vang lên","Backspace|Lùi một câu"]
+    let col=(wide-64)/2
+    let tall=std.num.max(left.len(),right.len()).to_i32()*36+8
+    let high=std.num.min(h,tall+96)
+    card(x,y,wide,high)
+    Win.text(x+32,y+22,wide-100,40,22,BOLD,WHITE,0,"Phím tắt")
+    ghost(BACK,x+wide-54,y+22,36,36,PAPER,MUTED,"\u{e711}",13)
+    let _=Win.pane(3,x+2,y+74,wide-8,high-82,tall)
+    help_column(left,x+32,y+76,col)
+    help_column(right,x+42+col,y+76,col)
+    Win.pane_end(3,PAPER)
+}
+fn help_column(rows:Vec<str>,x:i32,y:i32,w:i32) needs { Win } {
+    for i in 0..rows.len() {
+        let top=y+i.to_i32()*36
+        let cut=rows[i].split("|")
+        if cut.len()<2 { Win.text(x,top,w,30,13,BOLD+SPACED,GOLD,0,cut[0]); continue }
+        let at=x
+        for key in cut[0].split("+") { at=keycap(at,top+2,key) }
+        let from=std.num.max(150,at-x+8)
+        Win.text(x+from,top,w-from-6,30,14,REGULAR,0xd5d7df,0,cut[1])
+    }
+}
+
+// ---- Window ----------------------------------------------------------------
+fn hide_fields(all:bool) needs { Win } {
+    for f in [F_TITLE,F_LYRICS,F_SEARCH,F_FILTER,F_NOTES] { if all || f!=F_TITLE { Win.place(f,0,0,0,0) } }
+}
+fn sing_along(a:Studio) needs { Win } {
+    let i=song(a)
+    let line=if a.duration>0 && (a.playing || a.position>0) { line_at(a.score,a.lib.songs[i].times,a.position) } else { -1 }
+    Win.sing(line,sung_share(a,line)/4*4)
+}
+// How much of a line has been sung by now, out of 1000. A line lasts until the next one starts,
+// but not much longer than its syllables need.
+fn sung_share(a:Studio,line:i32) -> i32 {
+    if line<0 { return 0 }
+    let i=song(a)
+    let from=time_at(a.lib.songs[i].times,line.to_u64())
+    if from<0 { return 0 }
+    let next=next_time(a.lib.songs[i].times,from)
+    let need=std.num.max(1200,a.score.lines[line.to_u64()].count*520)
+    let to=std.num.min(if next>0 { next } else { a.duration },from+need)
+    if to<=from { return 1000 }
+    std.num.clamp((a.position-from)*1000/(to-from),0,1000)
+}
+fn render(mut a:Studio,b:Bank) needs { Win } {
+    let w=Win.metric(0)
+    let h=Win.metric(1)
+    if w<600 || h<360 { return }
+    let tall=dock_height(a)
+    let bottom=h-tall-GAP
+    let panel=panel_width(w)
+    let cover=a.stage || a.help
+    Win.mode(if cover { 1 } else { 0 })
+    if !cover && a.panel==0 { arrange(mut a,b,panel-28) }
+    Win.begin()
+    Win.box(0,0,w,h,0,INK,0)
+    top_bar(a,w)
+    if a.help {
+        hide_fields(false)
+        let room=bottom-BAR-4-GAP
+        if a.card==NEWS { text_card("Có gì mới trong VẦN ${short_version()}",news(),w,BAR+4,room) }
+        else if a.card==SOURCES { text_card("Nguồn và giấy phép",sources(),w,BAR+4,room) }
+        else { help_view(w,BAR+4,room) }
+        dock(a,GAP,bottom,w-GAP*2,tall)
+    } else if a.stage {
+        hide_fields(false)
+        stage_view(a,w,BAR,bottom-BAR-GAP)
+        dock(a,GAP,bottom,w-GAP*2,tall)
+    } else {
+        sing_along(a)
+        sidebar(a,h)
+        let x=side(a)+GAP
+        let right=w-panel-GAP
+        page_card(a,x,BAR+2,right-GAP-x,bottom-GAP-BAR-2)
+        right_panel(mut a,b,right,BAR+2,panel,bottom-GAP-BAR-2)
+        dock(a,x,bottom,w-GAP-x,tall)
+    }
+    Win.end()
+}

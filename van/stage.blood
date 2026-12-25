@@ -1,0 +1,145 @@
+namespace van
+// The stage: big words that follow the beat, and tapping along to give every line its time.
+
+// The biggest size at which the longest line still fits.
+fn stage_size(a:Studio,room:i32) -> i32 needs { Win } {
+    let widest=1i32
+    for i in 0..a.body.len() {
+        if i<a.score.lines.len() && a.score.lines[i].kind==LYRIC { widest=std.num.max(widest,Win.measure(20,SEMIBOLD,a.body[i].trim())) }
+    }
+    std.num.clamp(room*20/widest,18,42)
+}
+fn next_lyric(s:Score,from:i32) -> i32 {
+    let i=std.num.max(0,from).to_u64()
+    while i<s.lines.len() {
+        if has_words(s,i) { return i.to_i32() }
+        i+=1
+    }
+    -1
+}
+fn lyric_before(s:Score,from:i32) -> i32 { line_above(s,from+1,true)-1 }
+fn has_times(a:Studio) -> bool {
+    for t in a.lib.songs[song(a)].times { if t>=0 { return true } }
+    false
+}
+// The line in the light, from 0: the one to tap, the one that sounds, or the one with the caret.
+fn stage_line(a:Studio) -> i32 {
+    if a.sync>=0 { return a.sync }
+    if a.duration>0 && has_times(a) && (a.playing || a.position>0) {
+        let i=line_at(a.score,a.lib.songs[song(a)].times,a.position)
+        if i>=0 { return i }
+        return next_lyric(a.score,0)
+    }
+    let own=a.line-1
+    if own>=0 && has_words(a.score,own.to_u64()) { own } else { next_lyric(a.score,own) }
+}
+fn stage_view(a:Studio,w:i32,y:i32,h:i32) needs { Win } {
+    let wide=std.num.min(w-120,1100)
+    let x=(w-wide)/2
+    let size=stage_size(a,wide)
+    let row=size*17/10
+    let bar=46i32
+    let top=y+bar
+    let height=h-bar
+    // What can be done here
+    if a.sync>=0 {
+        let k=keycap(x,y+11,"Enter")
+        Win.text(k+6,y+8,wide-260,30,14,MEDIUM,0xffe08a,0,"Gõ đúng lúc câu sáng vừa vang lên. Backspace để lùi một câu")
+        btn(BACK,x+wide-90,y+7,90,32,GOLD,INK,"Xong",SEMIBOLD,13)
+    } else {
+        let hint=if a.score.rows==0 { "Chưa có lời nào để tập" } else if a.duration<=0 { "Thêm beat ở dưới để chữ chạy theo nhạc. Phím ↑ ↓ để chuyển câu" } else if has_times(a) { "Bấm vào câu bất kỳ để phát từ đó" } else { "Khớp lời một lần, từ đó chữ tự chạy theo beat" }
+        if a.recording { Win.text(x,y+6,wide-200,34,if a.counting { 20 } else { 14 },SEMIBOLD+STEADY,if a.counting { GOLD } else { 0xffb0a2 },0,if a.counting { take_label(a) } else { "Đang thu ${take_label(a)}" }) }
+        else { Win.text(x,y+8,wide-200,30,14,REGULAR,MUTED,0,hint) }
+        if a.duration>0 && a.score.rows>0 && !a.recording {
+            let label=if has_times(a) { "Khớp lại từ đầu" } else { "Khớp lời theo beat" }
+            let bw=Win.measure(13,SEMIBOLD,label)+30
+            btn(SYNC,x+wide-bw,y+7,bw,32,if has_times(a) { TILE } else { GOLD },if has_times(a) { WHITE } else { INK },label,SEMIBOLD,13)
+        }
+    }
+    let now=stage_line(a)
+    let live=a.duration>0 && has_times(a) && (a.playing || a.position>0)
+    let total=0i32
+    let focus=0i32
+    let last=BLANK
+    let spots=Vec.with_capacity<i32>(a.score.lines.len())
+    for i in 0..a.score.lines.len() {
+        let kind=a.score.lines[i].kind
+        spots.push(total)
+        if i.to_i32()==now { focus=total }
+        total+=if kind==LYRIC { row } else if kind==HEADING { 54 } else if last==BLANK { 0 } else { 22 }
+        last=kind
+    }
+    // Blank space above and below lets every line reach the middle.
+    let lead=height*38/100
+    let off=Win.pane(3,x-20,top,wide+40,height,total+height)
+    Win.aim_pane(3,focus)
+    for i in 0..a.score.lines.len() {
+        let kind=a.score.lines[i].kind
+        let at=lead+spots[i]
+        if kind==BLANK || at+row<off || at>off+height { continue }
+        if kind==HEADING {
+            let p=a.score.lines[i].part
+            Win.box(x,top+at+26,4,14,2,a.score.parts[p].color,0)
+            Win.text(x+14,top+at+18,wide,30,14,BOLD,a.score.parts[p].color,0,a.score.parts[p].name)
+            continue
+        }
+        let j=i.to_i32()
+        let id=LINES+j
+        let far=std.num.min(4,if j>now { j-now } else { now-j })
+        let rest=if j==now { WHITE } else if far<=1 { 0x7d818f } else if far<=2 { 0x646875 } else { 0x4f535f }
+        Win.box(x-10,top+at,wide+20,row,10,BARE,id)
+        let timed=a.sync>=0 && j<now && time_at(a.lib.songs[song(a)].times,i)>=0
+        if j==now && a.sync<0 && live { Win.sung(x,top+at,wide,row,size,SEMIBOLD,WHITE,GOLD,sung_share(a,j),a.body[i].trim()); continue }
+        Win.text(x,top+at,wide,row,size,SEMIBOLD,if j==now && a.sync>=0 { GOLD } else if timed { 0x5fae92 } else { Win.glow(id,rest,0xd9dbe4) },0,a.body[i].trim())
+    }
+    Win.pane_end(3,INK)
+}
+fn start_sync(mut a:Studio) needs { Win } {
+    let first=next_lyric(a.score,0)
+    if first<0 || a.duration<=0 { return }
+    guard(mut a)
+    a.stage=true
+    a.help=false
+    a.sync=first
+    a.tapped=false
+    clear_loop(mut a)
+    quiet(mut a)
+    play_at(mut a,0)
+}
+// People press a moment after they hear it.
+fn tap_line(mut a:Studio) needs { Win } {
+    let i=a.sync
+    if i<0 { return }
+    if !a.playing { play_pause(mut a); return }
+    let t=heard_at(a)
+    a.tapped=true
+    set_time(mut a,i,t)
+    // A section starts with its first line.
+    if line_above(a.score,i+1,false)==0 {
+        let p=a.score.parts[a.score.lines[i.to_u64()].part].line
+        if a.score.lines[p.to_u64()].kind==HEADING { set_time(mut a,p,t) }
+    }
+    // Times below that no longer fit would make the light jump back.
+    for k in i.to_u64()+1..a.body.len() {
+        let old=time_at(a.lib.songs[song(a)].times,k)
+        if old>=0 && old<=t { set_time(mut a,k.to_i32(),-1) }
+    }
+    a.sync=next_lyric(a.score,i+1)
+}
+fn untap(mut a:Studio) needs { Win } {
+    if a.sync<0 { return }
+    let i=lyric_before(a.score,a.sync)
+    if i<0 { return }
+    let t=time_at(a.lib.songs[song(a)].times,i.to_u64())
+    a.sync=i
+    set_time(mut a,i,-1)
+    if t>=0 { seek(mut a,std.num.max(0,t-2500)) }
+}
+fn set_time(mut a:Studio,line:i32,t:i32) {
+    let s=song(a)
+    while a.lib.songs[s].times.len()<a.body.len() { a.lib.songs[s].times.push(-1) }
+    if line>=0 && line.to_u64()<a.lib.songs[s].times.len() {
+        a.lib.songs[s].times[line.to_u64()]=t
+        a.dirty=true
+    }
+}

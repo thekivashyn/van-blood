@@ -1,0 +1,109 @@
+namespace van
+fn bank_for_tests() -> Bank needs { std.sys.Fs } fails { std.sys.IoError } { read_bank(std.sys.Fs.read("rhymes.bin")?) }
+fn titles(h:Hits) -> str {
+    let out=""
+    for s in h.sections { out.push("${s.title}:${s.first}, ") }
+    out
+}
+fn some_items(b:Bank,h:Hits,from:u64,n:u64) -> str {
+    let out=""
+    for i in from..std.num.min(from+n,h.items.len()) { out.push(item_text(b,h.items[i])); out.push(", ") }
+    out
+}
+fn shown(b:Bank,h:Hits,word:str) -> bool {
+    for item in h.items { if item_text(b,item)==word { return true } }
+    false
+}
+fn single(b:Bank,line:str,filter:i32) -> Hits { search(b,listen(b,words(line)),[],1,filter) }
+fn sound_of(b:Bank,word:str) -> str {
+    if hear_syllable(b,std.text.lower(word)) is .Some(s) { text_at(b,RHYMES,s.rhyme) } else { "" }
+}
+test "every syllable of the bank is found again and sounds the way it was packed" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let shown_words=0u64
+    for id in 0..count_of(b,SYLLABLES) {
+        let word=text_at(b,SYLLABLES,id)
+        let .Some(s)=hear_syllable(b,word) else { std.sys.Stdio.eprintln("unreadable $word"); assert false; return }
+        if s.id!=id || s.rhyme!=byte_at(b,SOUND,id) || s.tone!=byte_at(b,TONE,id)&7 {
+            std.sys.Stdio.eprintln("$word is ${text_at(b,RHYMES,s.rhyme)} ${s.tone}, place ${s.id} instead of $id")
+            assert false
+        }
+        if byte_at(b,TONE,id)&16>0 { shown_words+=1 }
+    }
+    assert shown_words>6500
+    assert long_at(b,WORDS+1,count_of(b,RHYMES))==shown_words
+} }
+test "rhymes follow the sound and not the spelling" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    assert sound_of(b,"Đêm")==sound_of(b,"thềm") && sound_of(b,"Đêm")!=sound_of(b,"em")
+    assert sound_of(b,"quên")==sound_of(b,"tên") && sound_of(b,"YÊU")==sound_of(b,"chiều")
+    assert sound_of(b,"đường")==sound_of(b,"thương") && sound_of(b,"ĐƯỜNG")=="ương"
+    assert sound_of(b,"hoà")=="a" && sound_of(b,"hòa")=="a" && sound_of(b,"thuý")==sound_of(b,"đi")
+    assert sound_of(b,"gì")=="i" && sound_of(b,"giếng")=="iêng" && sound_of(b,"quốc")=="uôc"
+    assert sound_of(b,"xyz")=="" && sound_of(b,"123")==""
+    for pair in ["đang làng","đang vàng","trời với","trời đợi","nhà đã","tình định","lòng đóng","tình quỳnh","mít quýt","đêm thêm"] {
+        let two=pair.split(" ")
+        assert shown(b,single(b,two[0],0),two[1])
+    }
+} }
+test "single words: same tone first, then others, near rhymes, English and rare ones" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let h=single(b,"thức cùng màn đêm",0)
+    assert h.sections[0].title=="Vần “êm” cùng dấu" && h.sections[1].title=="Vần “êm” khác dấu"
+    assert item_text(b,h.items[0])=="thêm" && !shown(b,h,"đêm") && shown(b,h,"thềm") && shown(b,h,"tìm")
+    for i in 0..h.sections[1].first { assert byte_at(b,TONE,h.items[i]%65536)&7==0 }
+    // The filters keep one tone, or one class of tones.
+    for item in single(b,"nhà",2).items { if item/65536==1 { assert byte_at(b,TONE,item%65536)&7==1 } }
+    for item in single(b,"nhà",1).items { if item/65536==1 { assert byte_at(b,TONE,item%65536)&7<2 } }
+    assert single(b,"nhà",0).items.len()>single(b,"nhà",1).items.len()
+    assert shown(b,single(b,"từ đâu",0),"flow") && !shown(b,single(b,"theo Flow",0),"flow")
+    assert single(b,"",0).items.is_empty() && single(b,"đêm xyz",0).items.is_empty()
+} }
+test "phrases rhyme on two, three or four syllables" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let tail=listen(b,words("đã qua bao nhiêu năm rồi vẫn cứ mơ màng đêm"))
+    assert tail.len()==4 && tail[3].word=="đêm"
+    for table in 2..=4i32 {
+        let h=search(b,tail,[],table,0)
+        assert h.items.len()>20
+        let n=table.to_u64()
+        for k in 0..h.sections.len() {
+            let to=if k+1<h.sections.len() { h.sections[k+1].first } else { h.items.len() }
+            assert h.sections[k].first<to
+            if h.sections[k].kind!=DOUBLE { continue }
+            for i in h.sections[k].first..to {
+                let at=part_of(n)
+                let row=h.items[i]%65536*n
+                assert byte_at(b,SOUND,short_at(b,at,row+n-1))==tail[3].rhyme
+                assert byte_at(b,SOUND,short_at(b,at,row+n-2))==tail[2].rhyme
+            }
+        }
+    }
+    let two=search(b,listen(b,words("yêu thương")),[],2,0)
+    assert two.sections[0].title=="Vần đôi “iêu – ương”"
+    assert two.items.len()>200
+} }
+test "English words and numbers are read the Vietnamese way" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    assert listen(b,words("theo Flow")).len()==3
+    assert listen(b,words("lúc 24"))[2].word=="bốn"
+    assert listen(b,words("don't stop 🔥")).len()>0
+    let list=words("“Đêm” (trắng) don't 🔥 …")
+    assert list.len()==3 && list[0]=="Đêm" && list[1]=="trắng" && list[2]=="don't"
+    assert words(" 🎤 ").is_empty() && words("Trên   bậc thềm.").len()==3
+} }
+test "meaning: rhymes that fit the line and related words" { provide { std.sys.Host } {
+    let b=bank_for_tests()?
+    let line="Bạn bè phản bội, đâm sau lưng tao"
+    let h=search(b,listen(b,words(line)),[line,"Tiền về đầy túi"],5,0)
+    assert h.sections.len()==3
+    for i in 0..h.sections[1].first {
+        let item=h.items[i]
+        let n=item/65536
+        let last=if n==1 { item%65536 } else { short_at(b,part_of(n),item%65536*n+n-1) }
+        assert text_at(b,RHYMES,byte_at(b,SOUND,last))=="ao" && text_at(b,SYLLABLES,last)!="tao"
+    }
+    assert shown(b,h,"lừa dối") || shown(b,h,"trả thù")
+    assert !shown(b,h,"phản bội")
+    assert search(b,[],["","xyz"],5,0).items.is_empty()
+} }

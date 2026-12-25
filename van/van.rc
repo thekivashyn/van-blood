@@ -1,0 +1,28 @@
+// What Windows shows about Van.exe: its icon, name and version. release.py keeps the numbers in step with
+// package.blood. Compiled by build.ps1, which puts it in the place of the compiler's own resources.
+#pragma code_page(65001)
+1 ICON "van.ico"
+1 24 "van.manifest"
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "042A04B0"
+    BEGIN
+      VALUE "FileDescription", "VẦN"
+      VALUE "ProductName", "VẦN, sổ viết lời"
+      VALUE "FileVersion", "0.9.0"
+      VALUE "ProductVersion", "0.9.0"
+      VALUE "InternalName", "Van"
+      VALUE "OriginalFilename", "Van.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x042A, 0x04B0
+  END
+END

@@ -1,0 +1,278 @@
+namespace van
+// What the lyrics look like to a rapper: sections, syllables and which lines rhyme.
+// All of it is read from the plain text. Nothing extra is stored in the text itself.
+const BLANK:i32 = 0
+const LYRIC:i32 = 1
+const HEADING:i32 = 2
+
+// Offsets count UTF-16 units, as the text field does. sound is what hear_word gives.
+@derive(Copy)
+struct Word {
+    from: i32
+    to: i32
+    sound: u64
+}
+struct Line {
+    kind: i32
+    num: i32 = 0
+    count: i32 = 0                // syllables
+    part: u64 = 0
+    words: Vec<Word> = []
+    group: i32 = -1               // lines that rhyme share one
+    tail: u64 = 0                 // how many words at the end rhyme
+}
+struct Part {
+    name: str
+    line: i32                     // of its heading, from 0, or of the first line without one
+    last: i32
+    color: i32
+    time: i32
+    count: i32 = 0                // lines of lyrics
+}
+struct Score {
+    lines: Vec<Line> = []
+    parts: Vec<Part> = []
+    marks: str = ""
+    rows: i32 = 0
+    syllables: i32 = 0
+}
+fn rhyme_color(i:i32) -> i32 {
+    let all=[0xffd351i32,0x6fe3c2,0xb9a0ff,0xff9a80,0x84bcff,0xff9fd6,0xc3e66a,0xffb45e]
+    all[i.to_u64()%8]
+}
+fn part_color(name:str) -> i32 {
+    let n=std.text.lower(name)
+    if n.starts_with("ver") || n.starts_with("rap") || n.starts_with("đoạn") || n.starts_with("lời") { 0xffd351 }
+    else if n.starts_with("hook") || n.starts_with("chorus") || n.starts_with("điệp") { 0xff9a80 }
+    else if n.starts_with("pre") || n.starts_with("tiền") { 0x6fe3c2 }
+    else if n.starts_with("bridge") || n.starts_with("cầu") { 0xb9a0ff }
+    else if n.starts_with("intro") || n.starts_with("outro") || n.starts_with("mở") || n.starts_with("kết") { 0x84bcff }
+    else { 0xff9fd6 }
+}
+// "[Verse 1]", "Verse 1:" and a line with nothing but "Hook 2" start a section.
+fn heading_name(line:str) -> str {
+    let s=line.trim()
+    if s.len()<2 || s.len()>60 { return "" }
+    if s.starts_with("[") && s.ends_with("]") { return "${s[1..s.len()-1]}".trim() }
+    let colon=s.ends_with(":")
+    let name=if colon { "${s[..s.len()-1]}".trim() } else { s.clone() }
+    let parts=std.text.lower(name).split(" ")
+    if parts.len()>3 { return "" }
+    let known="verse ver hook chorus bridge intro outro prehook pre-hook pre-chorus interlude refrain".split(" ")
+    let local="đoạn điệp|điệp khúc|tiền điệp khúc|mở đầu|kết".split("|")
+    let lower=std.text.lower(name)
+    if known.contains(parts[0]) {
+        if parts.len()==1 { return move name }
+        if parts.len()==2 && (colon || is_number(parts[1])) { return move name }
+        return ""
+    }
+    if local.contains(lower) { return move name }
+    if parts.len()==2 && parts[0]=="đoạn" && is_number(parts[1]) { return move name }
+    ""
+}
+fn is_number(s:str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() { if c<48 || c>57 { return false } }
+    true
+}
+
+// ---- Sounds ----------------------------------------------------------------
+// The last syllable of a word and how many it has: rhyme * 64 + tone * 8 + count.
+// Every word is looked up only once.
+fn hear_word(b:Bank,word:str,mut known:Map<str,u64>) -> u64 {
+    if known.lookup(word) is .Some(v) { return v }
+    let all=Vec.new<Heard>()
+    hear(b,word,mut all)
+    let n=all.len()
+    let v=if n==0 { NONE*64+1 } else { all[n-1].rhyme*64+all[n-1].tone*8+std.num.min(n,7) }
+    known.insert(word.clone(),v)
+    v
+}
+fn rhyme_of(sound:u64) -> u64 { sound/64 }
+fn split_words(b:Bank,line:str,mut known:Map<str,u64>) -> Vec<Word> {
+    let out=Vec.new<Word>()
+    let word=""
+    let from=0i32
+    let at=0i32
+    for c in line.chars() {
+        if in_word(c) || (!word.is_empty() && (c==39 || c==8217)) {
+            if word.is_empty() { from=at }
+            std.text.push_scalar(mut word,c)
+        } else if !word.is_empty() {
+            out.push(Word {from,to:at,sound:hear_word(b,word,mut known)})
+            word=""
+        }
+        at+=if c>65535 { 2 } else { 1 }
+    }
+    if !word.is_empty() { out.push(Word {from,to:at,sound:hear_word(b,word,mut known)}) }
+    move out
+}
+fn alike(b:Bank,x:Word,y:Word) -> bool {
+    let p=rhyme_of(x.sound)
+    let q=rhyme_of(y.sound)
+    p<NONE && q<NONE && close_to(b,p,q)>=3
+}
+// How many words at the end of two lines rhyme pair by pair.
+fn common_tail(b:Bank,x:Line,y:Line) -> u64 {
+    let n=0u64
+    let most=std.num.min(4,std.num.min(x.words.len(),y.words.len()))
+    while n<most && alike(b,x.words[x.words.len()-1-n],y.words[y.words.len()-1-n]) { n+=1 }
+    n
+}
+
+// ---- Reading the text ------------------------------------------------------
+fn time_at(times:Vec<i32>,i:u64) -> i32 { if i<times.len() { times[i] } else { -1 } }
+fn read_score(b:Bank,body:Vec<str>,times:Vec<i32>,mut known:Map<str,u64>) -> Score {
+    let s=Score {}
+    let num=0i32
+    for i in 0..body.len() {
+        let text=body[i]
+        let row=i.to_i32()
+        let name=heading_name(text)
+        if !name.is_empty() {
+            if !s.parts.is_empty() { let k=s.parts.len()-1; s.parts[k].last=row-1 }
+            s.parts.push(Part {name:name.clone(),line:row,last:row,color:part_color(name),time:time_at(times,i)})
+            s.lines.push(Line {kind:HEADING,part:s.parts.len()-1})
+            num=0
+            continue
+        }
+        if s.parts.is_empty() { s.parts.push(Part {name:"",line:0,last:0,color:GOLD,time:-1}) }
+        let k=s.parts.len()-1
+        s.parts[k].last=row
+        let words=split_words(b,text,mut known)
+        if words.is_empty() { s.lines.push(Line {kind:if text.trim().is_empty() { BLANK } else { LYRIC },part:k}); continue }
+        let count=0i32
+        for w in words { count+=(w.sound%8).to_i32() }
+        num+=1
+        s.rows+=1
+        s.syllables+=count
+        s.parts[k].count+=1
+        if s.parts[k].time<0 { s.parts[k].time=time_at(times,i) }
+        s.lines.push(Line {kind:LYRIC,num,count,part:k,words:move words})
+    }
+    find_groups(b,mut s)
+    s.marks=write_marks(b,s,times,false)
+    s
+}
+// A line joins the nearest of the four lines above it that ends in the same or a very near sound.
+fn find_groups(b:Bank,mut s:Score) {
+    let next=0i32
+    for i in 0..s.lines.len() {
+        if s.lines[i].words.is_empty() { continue }
+        let seen=0i32
+        let j=i
+        while j>0 && seen<4 {
+            j-=1
+            if s.lines[j].kind==HEADING { break }
+            if s.lines[j].words.is_empty() { continue }
+            seen+=1
+            let n=common_tail(b,s.lines[i],s.lines[j])
+            if n==0 { continue }
+            if s.lines[j].group<0 { s.lines[j].group=next; next+=1 }
+            s.lines[i].group=s.lines[j].group
+            s.lines[i].tail=std.num.max(s.lines[i].tail,n)
+            s.lines[j].tail=std.num.max(s.lines[j].tail,n)
+            break
+        }
+    }
+}
+// plain leaves out the colours of the rhymes.
+fn write_marks(b:Bank,s:Score,times:Vec<i32>,plain:bool) -> str {
+    let out=""
+    let letters=Vec.new<i32>()
+    let part=0u64
+    for i in 0..s.lines.len() {
+        let kind=s.lines[i].kind
+        let num=s.lines[i].num
+        let count=s.lines[i].count
+        if s.lines[i].part!=part { part=s.lines[i].part; letters.clear() }
+        if kind==HEADING {
+            out.push("2 0 0 ${s.parts[part].color} 0 ${s.parts[part].time}|${s.parts[part].name}\n")
+            continue
+        }
+        let group=if plain { -1 } else { s.lines[i].group }
+        let letter=0i32
+        if group>=0 {
+            if !letters.contains(group) { letters.push(group) }
+            for k in 0..letters.len() { if letters[k]==group { letter=k.to_i32()+1 } }
+        }
+        out.push("$kind $num $count ${rhyme_color(std.num.max(0,group))} $letter ${time_at(times,i)}")
+        if group>=0 {
+            let n=s.lines[i].words.len()
+            let tail=s.lines[i].tail
+            // Words further inside that echo the end of this line or of its neighbours get coloured letters.
+            for k in 0..n-tail {
+                let w=s.lines[i].words[k]
+                let color=echo(b,s,i,w)
+                if color>=0 { out.push(";${w.from} ${w.to} $color 0") }
+            }
+            out.push(";${s.lines[i].words[n-tail].from} ${s.lines[i].words[n-1].to} ${rhyme_color(group)} ${std.num.min(tail,2)}")
+        }
+        out.push("\n")
+    }
+    out
+}
+fn echo(b:Bank,s:Score,i:u64,w:Word) -> i32 {
+    if rhyme_of(w.sound)>=NONE { return -1 }
+    for step in 0..3u64 {
+        // This line, the one above, the one below.
+        if step==1 && i==0 { continue }
+        let j=if step==0 { i } else if step==1 { i-1 } else { i+1 }
+        if j>=s.lines.len() || s.lines[j].group<0 { continue }
+        let end=s.lines[j].words[s.lines[j].words.len()-1]
+        if rhyme_of(end.sound)==rhyme_of(w.sound) && level(end.sound/8%8)==level(w.sound/8%8) { return rhyme_color(s.lines[j].group) }
+    }
+    -1
+}
+
+// ---- Times -----------------------------------------------------------------
+// Keep every time with its line when lines are added, removed or moved together.
+fn realign(old:Vec<str>,fresh:Vec<str>,times:Vec<i32>) -> Vec<i32> {
+    let out=Vec.filled(fresh.len(),-1i32)
+    let bound=std.num.min(old.len(),fresh.len())
+    let first=0u64
+    while first<bound && old[first]==fresh[first] { first+=1 }
+    let tail=0u64
+    while tail<bound-first && old[old.len()-1-tail]==fresh[fresh.len()-1-tail] { tail+=1 }
+    for i in 0..fresh.len() {
+        if i<bound-tail && i<fresh.len()-tail { out[i]=time_at(times,i) }
+        else if i>=fresh.len()-tail { out[i]=time_at(times,old.len()-(fresh.len()-i)) }
+    }
+    // A line that is new or empty now has no time.
+    for i in 0..fresh.len() { if fresh[i].trim().is_empty() { out[i]=-1 } }
+    move out
+}
+// The line that sounds at a moment, from 0, or -1.
+fn line_at(s:Score,times:Vec<i32>,t:i32) -> i32 {
+    let found= -1i32
+    let best= -1i32
+    for i in 0..std.num.min(times.len(),s.lines.len()) {
+        if s.lines[i].kind==LYRIC && times[i]>=0 && times[i]<=t && times[i]>=best { best=times[i]; found=i.to_i32() }
+    }
+    found
+}
+// When the next timed line starts, or -1.
+fn next_time(times:Vec<i32>,t:i32) -> i32 {
+    let best= -1i32
+    for x in times { if x>t && (best<0 || x<best) { best=x } }
+    best
+}
+
+test "headings are recognized and lyrics are left alone" {
+    assert heading_name("[Verse 1]")=="Verse 1" && heading_name("  [Hook] ")=="Hook"
+    assert heading_name("Verse 2:")=="Verse 2" && heading_name("hook")=="hook" && heading_name("Điệp khúc")=="Điệp khúc"
+    assert heading_name("Đoạn 3")=="Đoạn 3" && heading_name("Hook này anh viết cho em")=="" && heading_name("Verse nào cũng khó")==""
+    assert heading_name("")=="" && heading_name("Anh nói:")=="" && heading_name("Đoạn đường")==""
+}
+test "times stay with their lines" {
+    let old="a|b|c|d".split("|")
+    let times:Vec<i32> =[100,200,-1,400]
+    let more=realign(old,"a|x|b|c|d".split("|"),times)
+    assert more[0]==100 && more[1]== -1 && more[2]==200 && more[4]==400
+    let fewer=realign(old,"a|d".split("|"),times)
+    assert fewer.len()==2 && fewer[0]==100 && fewer[1]==400
+    let changed=realign(old,"a|bb|c|d".split("|"),times)
+    assert changed[1]==200 && changed[3]==400
+    let cut=realign(old,"a|b1|b2|c|d".split("|"),times)
+    assert cut[1]==200 && cut[2]== -1 && cut[4]==400
+}

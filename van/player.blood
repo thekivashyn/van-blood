@@ -1,0 +1,433 @@
+namespace van
+// The beat: playing, looping, tempo and the times of lines.
+
+fn song(a:Studio) -> u64 { a.lib.current }
+fn stop(mut a:Studio) needs { Win } {
+    if a.recording { let _=Win.take(4,0,""); a.recording=false; a.counting=false }
+    quiet(mut a)
+    let _ = Win.audio(0,0,"")
+    a.playing = false
+    a.position = 0
+    a.duration = 0
+    a.tapping=false
+    a.taps.clear()
+}
+fn load_beat(mut a:Studio) needs { Win } {
+    stop(mut a)
+    let i = song(a)
+    let name = a.lib.songs[i].file.clone()
+    if !name.is_empty() { a.duration = Win.audio(1,a.lib.songs[i].length,std.path.join(a.base,name)) }
+}
+// Decoding gives the exact length, and a little later the tempo. Remember both.
+fn beat_news(mut a:Studio) needs { Win } {
+    let real=Win.duration()
+    if a.duration<=0 || real<=0 { return }
+    let i=song(a)
+    a.duration=real
+    a.position=std.num.min(a.position,real)
+    if a.lib.songs[i].length!=real {
+        a.lib.songs[i].length=real
+        a.dirty=true
+    }
+    let bpm=Win.tempo(0)
+    if bpm>0 && !a.lib.songs[i].tuned && (a.lib.songs[i].bpm!=bpm || a.lib.songs[i].bar!=Win.tempo(1)) {
+        a.lib.songs[i].bpm=bpm
+        a.lib.songs[i].bar=Win.tempo(1)
+        a.dirty=true
+    }
+}
+fn beat_name(track:str) -> str {
+    let kind=beat_kind(track)
+    if kind.is_empty() || track.len()<=kind.len()+1 { return track.clone() }
+    "${track[..track.len()-kind.len()-1]}".replace("_"," ")
+}
+fn beat_kind(path:str) -> str {
+    let lower=std.text.lower(path)
+    for ext in ["mp3","wav","m4a","aac","flac","wma","mp4"] { if lower.ends_with(".$ext") { return ext.clone() } }
+    ""
+}
+fn attach(mut a:Studio,drop:bool) needs { Win,std.sys.Clock } {
+    if !drop && Win.dialog(0,"")==0 { return }
+    let source = read_control(R_PATH)
+    let ext=beat_kind(source)
+    if ext.is_empty() { warn("Tệp này không phải beat\nChọn tệp mp3, wav, m4a, flac hoặc wma."); return }
+    let chunks = source.replace("\\","/").split("/")
+    keep_take(mut a)
+    beat_here(mut a,20000)            // one that was on its way comes first
+    let ticks = std.sys.Clock.now()
+    a.coming=Coming {file:"beat-$ticks.$ext",track:chunks[chunks.len()-1].clone()}
+    Win.keep(BEAT_FILE,1,source,std.path.join(a.base,a.coming.file),"")
+    // Most of them are there before anybody could notice.
+    beat_here(mut a,250)
+    if !a.coming.file.is_empty() { toast(a,"Đang chép beat vào VẦN") }
+}
+// The copy is complete, so the song gets its beat.
+fn beat_here(mut a:Studio,wait:i32) needs { Win } {
+    if a.coming.file.is_empty() { return }
+    let r=Win.kept(BEAT_FILE,wait)
+    if r==1 { return }
+    let file=a.coming.file.clone()
+    let track=a.coming.track.clone()
+    a.coming=Coming {}
+    if r==2 { warn("Không sao chép được beat\nKiểm tra tệp và dung lượng ổ đĩa."); return }
+    let path = std.path.join(a.base,file)
+    stop(mut a)
+    a.duration = Win.audio(1,0,path)
+    if a.duration <= 0 {
+        load_beat(mut a)
+        a.trash.push(file)
+        warn("Windows không đọc được tệp này\nThử một tệp mp3 hoặc wav khác.")
+        return
+    }
+    let i = song(a)
+    let had= !a.lib.songs[i].file.is_empty()
+    if had { guard(mut a) }
+    a.lib.songs[i].file = move file
+    a.lib.songs[i].track = move track
+    a.lib.songs[i].length = a.duration
+    a.lib.songs[i].bpm=0
+    a.lib.songs[i].tuned=false
+    clear_range(mut a.lib.songs[i])
+    a.dirty = true
+    if had { toast(a,"Đã đổi beat\tHoàn tác\t$UNDO_CHANGE") }
+}
+
+// ---- Playing ---------------------------------------------------------------
+@derive(Copy)
+struct Range {
+    start:i32 = 0
+    end:i32 = 0
+    on:bool = false
+}
+fn clear_range(mut s:Session) {
+    s.loop_from=0
+    s.loop_to=0
+    s.practice=false
+}
+fn loop_range(a:Studio) -> Range {
+    let i=song(a)
+    let lo=a.lib.songs[i].loop_from
+    let hi=std.num.min(a.lib.songs[i].loop_to,a.duration)
+    if lo<0 || hi<=lo { return Range {} }
+    Range {start:lo,end:hi,on:a.lib.songs[i].practice}
+}
+fn inside(r:Range,t:i32) -> bool { t>=r.start && t<r.end }
+fn play_at(mut a:Studio,pos:i32) needs { Win } {
+    a.position = if pos>=a.duration || pos<0 { 0 } else { pos }
+    let r=loop_range(a)
+    if r.on && !a.recording {
+        if !inside(r,a.position) { a.position=r.start }
+        a.playing=Win.segment(a.position,r.start,r.end)==0
+    } else if a.lib.songs[song(a)].repeat && !a.recording { a.playing=Win.segment(a.position,0,a.duration)==0 }
+    else { a.playing = Win.audio(2,a.position,"")==0 }
+    if !a.playing { warn("Không phát được beat\nKiểm tra loa hoặc tai nghe.") }
+}
+fn pause(mut a:Studio) needs { Win } {
+    if !a.playing { return }
+    let _ = Win.audio(4,0,"")
+    a.position = std.num.clamp(Win.audio(5,0,""),0,a.duration)
+    a.playing = false
+}
+fn play_pause(mut a:Studio) needs { Win } {
+    quiet(mut a)
+    if a.playing { pause(mut a) }
+    else { let p = a.position; play_at(mut a,p) }
+}
+fn now_at(a:Studio) -> i32 needs { Win } {
+    if a.playing { return std.num.clamp(Win.audio(5,0,""),0,a.duration) }
+    a.position
+}
+// What sounded when the key went down. A finger follows the music a little late.
+const LATE:i32 = 60
+fn heard_at(a:Studio) -> i32 needs { Win } { std.num.max(0,now_at(a)-if a.playing { Win.metric(21)+LATE } else { 0 }) }
+// While a voice is recorded the beat runs on. After a jump the two would no longer fit.
+fn held(a:Studio) -> bool needs { Win } {
+    if a.recording { toast(a,"Đang thu giọng. Dừng thu rồi hãy tua hoặc lặp beat") }
+    a.recording
+}
+fn seek(mut a:Studio,t:i32) needs { Win } {
+    if a.duration<=0 { return }
+    if held(a) { return }
+    quiet(mut a)
+    let ms = std.num.clamp(t,0,a.duration-1)
+    let r=loop_range(a)
+    if r.on && !inside(r,ms) {
+        a.lib.songs[song(a)].practice=false
+        a.dirty=true
+    }
+    if a.playing { play_at(mut a,ms) }
+    else { a.position=ms; let _ = Win.audio(3,ms,"") }
+}
+// Once more from the start of the loop, or of the section that sounds, or from the beginning.
+fn replay(mut a:Studio) needs { Win } {
+    if a.duration<=0 { return }
+    let r=loop_range(a)
+    let t=now_at(a)
+    let to=0i32
+    if r.on { to=r.start }
+    else {
+        for p in a.score.parts { if p.time>=0 && p.time<=t-1200 && p.time>to { to=p.time } }
+    }
+    quiet(mut a)
+    play_at(mut a,to)
+}
+fn tick(mut a:Studio) needs { Win } {
+    if a.hearing>=0 && Win.take(8,0,"")<0 {
+        quiet(mut a)
+        pause(mut a)
+    }
+    if !a.playing { return }
+    a.position = std.num.clamp(Win.audio(5,0,""),0,a.duration)
+    if a.position>=a.rec_in { a.counting=false }
+    if a.recording && !a.lined_up && a.position>a.rec_from {
+        a.lined_up=true
+        let _=Win.take(9,a.position-a.rec_from,"")
+    }
+    if Win.audio(6,0,"")!=1 {
+        a.playing = false
+        a.position = 0
+        if a.recording { return }
+        if a.sync>=0 { a.sync= -1; toast(a,"Beat đã hết, những câu còn lại chưa có giờ\tHoàn tác\t$UNDO_CHANGE"); return }
+        let r=loop_range(a)
+        if r.on { play_at(mut a,r.start) }
+        else if a.lib.songs[song(a)].repeat { play_at(mut a,0) }
+    }
+}
+
+// ---- Loops and bars --------------------------------------------------------
+fn bar_length(s:Session) -> f64 { if s.bpm<=0 { 0.0 } else { 2400000.0/s.bpm.to_f64() } }
+// The start of the bar that is nearest, or of the one that sounds.
+fn to_bar(s:Session,t:i32,nearest:bool) -> i32 {
+    let len=bar_length(s)
+    if len<=0.0 { return t }
+    let k=(t-s.bar).to_f64()/len
+    let n=if nearest { k.round() } else { (k+0.02).floor() }
+    std.num.max(0,(s.bar.to_f64()+n*len).round().to_i32())
+}
+fn set_loop(mut a:Studio,from:i32,to:i32) needs { Win } {
+    if held(a) { return }
+    let i=song(a)
+    let end=std.num.min(to,a.duration)
+    if end-from<100 { return }
+    let t=now_at(a)
+    a.lib.songs[i].loop_from=from
+    a.lib.songs[i].loop_to=end
+    a.lib.songs[i].practice=true
+    a.dirty=true
+    seek(mut a,if t>=from && t<end { t } else { from })
+}
+fn loop_bars(mut a:Studio,n:i32) needs { Win } {
+    let i=song(a)
+    let len=bar_length(a.lib.songs[i])
+    let from=to_bar(a.lib.songs[i],now_at(a),false)
+    let span=if len>0.0 { (len*n.to_f64()).round().to_i32() } else { n*2000 }
+    set_loop(mut a,from,from+span)
+}
+// From the time of a section to the time of the next one.
+fn part_range(a:Studio,k:u64) -> Range {
+    if k>=a.score.parts.len() { return Range {} }
+    let from=a.score.parts[k].time
+    if from<0 { return Range {} }
+    let to=a.duration
+    for p in a.score.parts { if p.time>from && p.time<to { to=p.time } }
+    Range {start:from,end:to,on:true}
+}
+fn part_at(a:Studio,t:i32) -> i32 {
+    let found= -1i32
+    let best= -1i32
+    for k in 0..a.score.parts.len() {
+        let p=a.score.parts[k].time
+        if p>=0 && p<=t && p>best { best=p; found=k.to_i32() }
+    }
+    found
+}
+fn toggle_loop(mut a:Studio) needs { Win } {
+    if a.duration<=0 || held(a) { return }
+    let r=loop_range(a)
+    let i=song(a)
+    a.dirty=true
+    if r.end>0 {
+        let pos=now_at(a)
+        a.lib.songs[i].practice= !r.on
+        seek(mut a,if r.on || inside(r,pos) { pos } else { r.start })
+        return
+    }
+    // Without a range, loop the section that sounds, or the whole beat.
+    let k=part_at(a,now_at(a))
+    if k>=0 {
+        let p=part_range(a,k.to_u64())
+        set_loop(mut a,p.start,p.end)
+    } else { loop_all(mut a) }
+}
+fn loop_all(mut a:Studio) needs { Win } {
+    if held(a) { return }
+    let i=song(a)
+    clear_range(mut a.lib.songs[i])
+    a.lib.songs[i].repeat= !a.lib.songs[i].repeat
+    a.dirty=true
+    // Finish the pass that sounds now, then stop.
+    if !a.lib.songs[i].repeat { let _=Win.audio(7,0,"") }
+    else if a.playing { let t=now_at(a); play_at(mut a,t) }
+}
+fn clear_loop(mut a:Studio) needs { Win } {
+    if held(a) { return }
+    let r=loop_range(a)
+    let i=song(a)
+    a.lib.songs[i].repeat=false
+    a.dirty=true
+    if r.end==0 { let _=Win.audio(7,0,""); return }
+    let pos=now_at(a)
+    clear_range(mut a.lib.songs[i])
+    if r.on { seek(mut a,pos) }
+}
+fn drag_range(left:i32,right:i32,duration:i32) -> Range {
+    let span=std.num.min(200,duration)
+    let lo=std.num.clamp(std.num.min(left,right),0,duration-span)
+    let hi=std.num.clamp(std.num.max(left,right),lo+span,duration)
+    Range {start:lo,end:hi,on:true}
+}
+fn snap_range(s:Session,r:Range,duration:i32) -> Range {
+    let len=bar_length(s)
+    if len<=0.0 || r.end-r.start<(len*0.45).to_i32() { return r }
+    let lo=to_bar(s,r.start,true)
+    let hi=to_bar(s,r.end,true)
+    if hi<=lo { hi=to_bar(s,lo+(len*1.2).to_i32(),true) }
+    if lo>=duration { return r }
+    Range {start:lo,end:std.num.min(hi,duration),on:true}
+}
+
+// ---- Tempo -----------------------------------------------------------------
+fn set_tempo(mut a:Studio,bpm:i32) {
+    let i=song(a)
+    a.lib.songs[i].bpm=std.num.clamp(bpm,300,3000)
+    a.lib.songs[i].tuned=true
+    a.dirty=true
+}
+fn tap_tempo(mut a:Studio) needs { std.sys.Clock,Win } {
+    let now=std.sys.Clock.now()/1000000-Win.metric(21).to_u64()
+    if !a.taps.is_empty() && now-a.taps[a.taps.len()-1]>2000 { a.taps.clear() }
+    a.taps.push(now)
+    let n=a.taps.len()
+    if n>=4 {
+        let span=(a.taps[n-1]-a.taps[0]).to_f64()/(n-1).to_f64()
+        if span>0.0 {
+            let bpm=(60000.0/span).round().to_i32()*10
+            set_tempo(mut a,bpm)
+            if a.playing && n==4 {
+                let i=song(a)
+                a.lib.songs[i].bar=std.num.max(0,heard_at(a)-((n-1).to_f64()*span).to_i32())
+            }
+        }
+    }
+    if n>16 { let _=a.taps.remove(0) ?? 0 }
+}
+
+// ---- Voice takes -----------------------------------------------------------
+fn quiet(mut a:Studio) needs { Win } {
+    if a.hearing>=0 { let _=Win.take(7,0,""); a.hearing= -1 }
+}
+fn start_take(mut a:Studio) needs { Win } {
+    quiet(mut a)
+    pause(mut a)
+    if Win.take(0,0,"")!=1 {
+        warn("Không mở được micro\nCắm micro hoặc tai nghe có mic. Kiểm tra Windows có cho ứng dụng dùng micro không: Cài đặt → Quyền riêng tư → Micro.")
+        return
+    }
+    let r=loop_range(a)
+    a.rec_in=if r.on { r.start } else { a.position }
+    // A bar to breathe in. Very short bars count twice.
+    let bar=bar_length(a.lib.songs[song(a)])
+    let lead=if bar<=0.0 { 2000 } else if bar<1600.0 { (bar*2.0).to_i32() } else { bar.to_i32() }
+    a.rec_from=std.num.max(0,a.rec_in-lead)
+    a.recording=true
+    a.lined_up=false
+    a.counting=a.duration>0 && a.rec_from<a.rec_in
+    if a.duration>0 { let p=a.rec_from; play_at(mut a,p) }
+}
+// What a recording says of itself: the beats that are left before the voice, then its length.
+fn take_label(a:Studio) -> str needs { Win } {
+    if !a.counting { return timecode(std.num.max(0,Win.take(3,0,"")-if a.duration>0 { a.rec_in-a.rec_from } else { 0 })) }
+    let bar=bar_length(a.lib.songs[song(a)])
+    let beat=if bar>0.0 { std.num.max(1,(bar/4.0).to_i32()) } else { 500 }
+    "Vào sau ${(a.rec_in-a.position+beat-1)/beat}"
+}
+fn last_take(s:Session) -> i32 {
+    let most=0i32
+    for t in s.takes { if t.name.starts_with("Bản thu ") { most=std.num.max(most,std.num.parse_i32(t.name.replace("Bản thu ","")) ?? 0) } }
+    most
+}
+fn finish_take(mut a:Studio) -> bool needs { Win,std.sys.Clock } {
+    if !a.recording { return false }
+    if a.counting {
+        // Nobody has said anything yet.
+        let _=Win.take(4,0,"")
+        a.recording=false
+        a.counting=false
+        pause(mut a)
+        let back=a.rec_in
+        seek(mut a,back)
+        return false
+    }
+    let file="take-${std.sys.Clock.now()}.wav"
+    let length=Win.take(1,0,std.path.join(a.base,file))
+    a.recording=false
+    pause(mut a)
+    if a.duration>0 { let back=a.rec_in; seek(mut a,back) }
+    if length<=0 {
+        if length<0 { warn("Không ghi được bản thu\nKiểm tra dung lượng ổ đĩa.") }
+        return false
+    }
+    let i=song(a)
+    // A take that was deleted just now may come back, so its number is not given away.
+    let n=last_take(a.lib.songs[i])
+    if a.back is .Some(s) { n=std.num.max(n,last_take(s)) }
+    let name="Bản thu ${n+1}"
+    let at=if a.duration>0 { a.rec_from } else { 0 }
+    let lead=if a.duration>0 { a.rec_in-a.rec_from } else { 0 }
+    a.lib.songs[i].takes.push(Take {name:move name,file:move file,at,length,lead})
+    a.dirty=true
+    true
+}
+// Before the song or its beat changes, a voice that is being recorded is kept.
+fn keep_take(mut a:Studio) needs { Win,std.sys.Clock } { if a.recording { let _=finish_take(mut a) } }
+fn hear_take(mut a:Studio,k:u64) needs { Win } {
+    let i=song(a)
+    if k>=a.lib.songs[i].takes.len() || a.recording { return }
+    let was=a.hearing
+    quiet(mut a)
+    pause(mut a)
+    if was==k.to_i32() { return }
+    let at=a.lib.songs[i].takes[k].at
+    let path=std.path.join(a.base,a.lib.songs[i].takes[k].file)
+    // A take that starts before the beat does loses that first moment.
+    if Win.take(5,std.num.max(0,-at),path)<0 { warn("Không mở được bản thu này\nTệp có thể đã bị xóa khỏi thư mục dữ liệu."); return }
+    if a.duration>0 {
+        a.position=std.num.clamp(at,0,a.duration-1)
+        a.playing=Win.audio(2,a.position,"")==0
+    }
+    let _=Win.take(6,0,"")
+    a.hearing=k.to_i32()
+}
+
+test "dragging works in both directions and keeps a shortest length" {
+    let r=drag_range(3800,1300,4000)
+    assert r.start==1300 && r.end==3800 && inside(r,1300) && !inside(r,3800)
+    let tail=drag_range(3950,4000,4000)
+    assert tail.start==3800 && tail.end==4000
+    let short=drag_range(20,90,120)
+    assert short.start==0 && short.end==120
+}
+test "loops snap to bars" {
+    let s=Session {name:"T",bpm:1200,bar:500}
+    assert bar_length(s)==2000.0
+    assert to_bar(s,2400,true)==2500 && to_bar(s,4400,false)==2500 && to_bar(s,4490,false)==4500
+    let r=snap_range(s,Range {start:2300,end:6900,on:true},60000)
+    assert r.start==2500 && r.end==6500
+    let one=snap_range(s,Range {start:2400,end:3500,on:true},60000)
+    assert one.start==2500 && one.end==4500
+    let tiny=snap_range(s,Range {start:2400,end:2700,on:true},60000)
+    assert tiny.start==2400 && tiny.end==2700
+    let end=snap_range(s,Range {start:4300,end:9000,on:true},8000)
+    assert end.end==8000
+    assert to_bar(Session {name:"T"},1234,true)==1234
+}

@@ -1,0 +1,53 @@
+VẦN {version}, sổ viết lời
+Cho Windows 10 và 11, bản 64-bit. Không có mạng vẫn viết được.
+
+
+BẮT ĐẦU
+
+1. Kéo tệp Van.exe trong tệp zip ra ngoài, ví dụ ra màn hình, rồi mở.
+
+2. Lần đầu mở, Windows có thể hiện khung xanh "Windows protected your PC" vì
+   VẦN còn mới và chưa có chữ ký số. Nếu bạn nhận VẦN từ đúng người bạn tin,
+   bấm "Thông tin thêm" (More info) rồi "Vẫn chạy" (Run anyway).
+
+3. Chép tin nhắn có mã, quay lại VẦN là mã tự vào. Gõ tay cũng được.
+   Mã chỉ phải nhập một lần.
+
+4. Bấm "Đặt luôn" khi VẦN hỏi, hoặc bấm ⋯ góc trên rồi "Đặt VẦN ra màn hình".
+   Từ đó mở bằng biểu tượng, tệp tải về có thể xóa.
+
+
+VIẾT
+
+- Gõ lời ở giữa. Cột phải tự hiện các từ vần với dòng đang viết, bấm là chèn.
+- Kéo tệp beat thả vào cửa sổ. Nhấn Tab để phát và dừng, kể cả khi đang gõ.
+- Nhấn F1 để xem mọi phím tắt.
+- VẦN tự lưu. Lỡ tay thì bấm Hoàn tác, hoặc Ctrl + Z.
+
+
+LÊN BẢN MỚI
+
+Bạn không phải làm gì. VẦN tự tải bản mới trong lúc bạn viết, lần sau mở lên đã là
+bản mới. Bài, beat, bản thu và mã đều còn nguyên.
+
+- Muốn lên ngay: bấm nút vàng "Lên bản ..." góc trên.
+- Nút ghi "Tải bản ..." nghĩa là thư mục chứa Van.exe không cho VẦN tự thay. Bấm
+  vào đó, tải VAN.zip về rồi mở bản mới là xong.
+- Không muốn tự lên: bấm ⋯ góc trên, "Về VẦN", bỏ dấu ở "Tự lên bản mới".
+
+
+BÀI CỦA BẠN
+
+Nằm trong máy bạn, ở thư mục %LOCALAPPDATA%\VanBlood. Mở nhanh: bấm ⋯ góc trên,
+"Về VẦN", "Mở thư mục dữ liệu". Đổi máy thì chép cả thư mục này sang.
+VẦN chỉ lên mạng để hỏi và tải bản mới. Lời, beat, bản thu và mã không gửi đi đâu.
+
+Gỡ VẦN: Cài đặt của Windows, mục Ứng dụng, tìm VẦN, bấm Gỡ cài đặt. Bài vẫn được
+giữ lại.
+
+
+KHI CÓ TRỤC TRẶC
+
+Nếu VẦN bị tắt ngang, lần mở sau sẽ có nút "Xem tệp lỗi". Gửi tệp đó cho người đã
+đưa VẦN cho bạn, kèm vài chữ về việc bạn đang làm lúc đó. Trong tệp chỉ có số bản,
+ngày giờ và chỗ hỏng, không có lời bài hát.

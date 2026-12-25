@@ -1,0 +1,104 @@
+namespace van
+extern service Win {
+    fn init(version:i32) -> i32 = "win_init"
+    fn event(rest:i32) -> i32 = "win_event"
+    fn metric(key: i32) -> i32 = "win_metric"
+    fn spot(id:i32,edge:i32) -> i32 = "win_spot"
+    fn shape(w:i32,h:i32,full:i32) = "win_shape"
+    fn show(on:i32) = "win_show"
+    fn zoom(percent:i32) -> i32 = "win_zoom"
+    fn mode(covered:i32) = "win_mode"
+    fn begin() = "win_begin"
+    fn end() = "win_end"
+    // Drawing
+    fn box(x:i32, y:i32, w:i32, h:i32, r:i32, color:i32, id:i32) = "win_box"
+    fn fill(x:i32, y:i32, w:i32, h:i32, r:i32, top:i32, bottom:i32, across:i32, id:i32) = "win_fill"
+    fn frame(x:i32, y:i32, w:i32, h:i32, r:i32, edge:i32, top:i32, bottom:i32, id:i32) = "win_frame"
+    fn halo(x:i32, y:i32, w:i32, h:i32, r:i32, soft:i32, drop:i32, color:i32, strength:i32) = "win_halo"
+    fn veil(x:i32, y:i32, w:i32, h:i32, r:i32, color:i32, alpha:i32) = "win_veil"
+    fn text(x:i32, y:i32, w:i32, h:i32, size:i32, style:i32, color:i32, align:i32, s:[u8]) = "win_text"
+    fn sung(x:i32, y:i32, w:i32, h:i32, size:i32, style:i32, color:i32, done:i32, share:i32, s:[u8]) = "win_sung"
+    fn measure(size:i32, style:i32, s:[u8]) -> i32 = "win_measure"
+    fn glow(id:i32, rest:i32, hot:i32) -> i32 = "win_glow"
+    fn mix(top:i32, bottom:i32, amount:i32) -> i32 = "win_mix"
+    fn ease(slot:i32, goal:i32) -> i32 = "win_ease"
+    fn tip(s:[u8]) = "win_tip"
+    fn claim(id:i32, x:i32, y:i32, w:i32, h:i32) = "win_claim"
+    fn pane(id:i32, x:i32, y:i32, w:i32, h:i32, content:i32) -> i32 = "win_pane"
+    fn pane_end(id:i32, color:i32) = "win_pane_end"
+    fn rewind(id:i32) = "win_rewind"
+    fn reveal(id:i32, y:i32, h:i32) = "win_reveal"
+    fn aim_pane(id:i32, y:i32) = "win_aim_pane"
+    // Text fields
+    fn place(id:i32, x:i32, y:i32, w:i32, h:i32) = "win_place"
+    fn set(id:i32, s:[u8]) = "win_set"
+    fn focus(id:i32) = "win_focus"
+    fn read(id:i32, mut buffer:[u8]) -> u64 = "win_read"
+    // The lyrics
+    fn page(x:i32,y:i32,w:i32,h:i32,slack:i32,beat:i32,follow:i32) = "win_page"
+    fn marks(s:[u8]) = "win_marks"
+    fn sing(line:i32,share:i32) = "win_sing"
+    fn size(size:i32) -> i32 = "win_size"
+    fn line(go:i32) -> i32 = "win_line"
+    fn select_name(line:i32) = "win_select_name"
+    fn show_line(line:i32,top:i32) = "win_show_line"
+    fn rewrite(first:i32,count:i32,s:[u8]) = "win_rewrite"
+    fn insert(s:[u8]) = "win_insert"
+    fn edit(what:i32) = "win_edit"
+    // Windows of their own, the clipboard and files
+    fn dialog(kind:i32, s:[u8]) -> i32 = "win_dialog"
+    fn menu(x:i32,y:i32,right:i32,rows:[u8]) = "win_menu"
+    fn toast(cx:i32,bottom:i32,s:[u8]) = "win_toast"
+    fn copy(s:[u8]) -> i32 = "win_copy"
+    fn explore(s:[u8]) = "win_explore"
+    fn browse(s:[u8]) = "win_browse"
+    fn home(what:i32) -> i32 = "win_home"
+    fn keep(kind:i32,once:i32,path:[u8],copy:[u8],data:[u8]) = "win_keep"
+    fn kept(kind:i32,wait:i32) -> i32 = "win_kept"
+    fn update(what:i32,s:[u8]) -> i32 = "win_update"
+    // Activation codes
+    fn codes(mut buffer:[u8]) -> u64 = "win_codes"
+    fn prove(s:[u8], mut out:[u8]) -> u64 = "win_prove"
+    // Sound
+    fn audio(cmd:i32, ms:i32, s:[u8]) -> i32 = "win_audio"
+    fn segment(pos:i32, start:i32, end:i32) -> i32 = "win_segment"
+    fn duration() -> i32 = "win_duration"
+    fn tempo(key:i32) -> i32 = "win_tempo"
+    fn take(cmd:i32, ms:i32, s:[u8]) -> i32 = "win_take"
+    fn wave(x:i32,y:i32,w:i32,h:i32,lo:i32,hi:i32,played:i32,aim:i32,looped:i32) -> i32 = "win_wave"
+    fn loudness(ms:i32) -> i32 = "win_loudness"
+    fn beam(x:i32,y:i32,h:i32,color:i32) = "win_beam"
+    fn bank(mut buffer:[u8]) -> u64 = "win_bank"
+}
+// Files that are written beside the window, see disk.c. Each kind has a result of its own.
+const SONG_FILE:i32 = 0
+const CODE_FILE:i32 = 1
+const SPARE_FILE:i32 = 2          // copies for a bad day
+const BEAT_FILE:i32 = 3
+const TEXT_FILE:i32 = 5           // 4 is a take, see take.c
+// Text fields and what else C can tell: see win_read.
+const F_TITLE:i32 = 0
+const F_LYRICS:i32 = 1
+const F_BEAT:i32 = 2              // no field: the window itself, Space plays
+const F_SEARCH:i32 = 3
+const F_FILTER:i32 = 4
+const F_NOTES:i32 = 5
+const R_PATH:i32 = 2
+const R_SELECTED:i32 = 3
+const R_WORD:i32 = 4
+const R_CLOCK:i32 = 5
+const R_SEARCH:i32 = 6
+const R_FILTER:i32 = 7
+const R_NOTES:i32 = 8
+const R_CLIP:i32 = 9
+fn read_control(i:i32) -> str needs { Win } {
+    let empty: [u8; 0] = []
+    let size = Win.read(i, mut empty)
+    if size == 0 { return "" }
+    let buf = Vec.filled(size,0u8)
+    let used = Win.read(i, mut buf.slice_mut(0,size))
+    std.text.from_utf8_slice(buf[..used]) ?? ""
+}
+// A dialog text has a heading, an explanation and the action, one per line.
+fn warn(s:str) needs { Win } { let _ = Win.dialog(2,s) }
+fn confirm(s:str) -> bool needs { Win } { Win.dialog(3,s)==1 }

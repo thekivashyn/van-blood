@@ -1,0 +1,14 @@
+Package {
+    name: "van"
+    version: "0.9.0"
+    entry: "van.main"
+    caps: [.Env, .Fs, .Clock, .Stdio]
+    ffi: .Some { value: Ffi {
+        symbols: ["win_*"]
+        windows: Link {
+            c_sources: ["win.c", "page.c", "draw.c", "fonts.c", "wave.c", "tempo.c", "take.c", "popup.c", "home.c", "disk.c", "update.c", "rhymes.c", "codes.c"]
+            c_flags: ["-std=c17", "-DUNICODE", "-D_UNICODE", "-DWIN32_LEAN_AND_MEAN"]
+            libs: ["gdi32", "user32", "imm32", "comdlg32", "winmm", "dwmapi", "shell32", "ole32","mfplat","mfreadwrite","mfuuid", "bcrypt", "advapi32", "winhttp"]
+        }
+    } }
+}

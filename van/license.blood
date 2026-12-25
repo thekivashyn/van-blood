@@ -1,0 +1,138 @@
+namespace van
+// Codes that open the app. codes.py makes them and keeps the list. The app has a proof of every
+// code (codes.c), so it can tell a real one, but nobody can read codes out of it.
+// A code is 16 symbols: 4 for its number, 11 random ones and 1 that catches typing mistakes.
+const SYMBOLS:str = "23456789CFHJKMNPRTVX"
+const CODE_SIZE:u64 = 16
+const EMPTY:u64 = 99              // a cell without a symbol
+const NUMBERS:u64 = 160000        // 20 * 20 * 20 * 20
+const START_NUMBER:u64 = 27183    // codes.py scatters the numbers, so that codes do not look alike
+const STEP_BACK:u64 = 70877
+
+@derive(Copy, std.Json)
+struct Trial {
+    number: u64
+    since: u64
+}
+// What license.json remembers.
+@derive(std.Json)
+struct License {
+    code: str = ""
+    since: u64 = 0                // the day it was entered, counted from 1970
+    seen: u64 = 0                 // the latest day the app ran. Setting the clock back gains nothing
+    trials: Vec<Trial> = []       // a trial code starts once on a computer, however often it is entered
+    ran: str = ""                 // the version that ran last
+}
+const TYPO:i32 = 0
+const UNKNOWN:i32 = 1             // from a later batch, or made up
+const WRONG:i32 = 2
+const BLOCKED:i32 = 3
+const OVER:i32 = 4                // a trial that has ended
+const RIGHT_CODE:i32 = 5
+@derive(Copy)
+struct Verdict {
+    kind: i32
+    number: u64 = 0
+    days: u64 = 0                 // of a trial, or 0
+}
+
+// The place of a letter among the symbols, or EMPTY. Letters that look like a symbol count as that one.
+fn symbol_of(c:u32) -> u64 {
+    let up=if c>=97 && c<=122 { c-32 } else { c }
+    let same=if up==66 { 56u32 } else if up==83 { 53 } else if up==90 { 50 } else if up==71 { 54 } else if up==85 { 86 } else { up }
+    let i=0u64
+    for s in SYMBOLS.chars() {
+        let v:u32=s
+        if v==same { return i }
+        i+=1
+    }
+    EMPTY
+}
+fn symbol_text(v:u64) -> str { if v<20 { "${SYMBOLS[v..v+1]}" } else { "" } }
+fn code_text(cells:Vec<u64>) -> str {
+    let out=""
+    for v in cells { out.push(symbol_text(v)) }
+    out
+}
+// Luhn's check for 20 symbols.
+fn well_formed(cells:Vec<u64>) -> bool {
+    if cells.len()!=CODE_SIZE || cells.contains(EMPTY) { return false }
+    let total=cells[CODE_SIZE-1]
+    for i in 0..CODE_SIZE-1 {
+        let v=cells[i]*if (CODE_SIZE-1-i)%2==1 { 2 } else { 1 }
+        total+=v/20+v%20
+    }
+    total%20==0
+}
+fn number_of(cells:Vec<u64>) -> u64 {
+    let v=0u64
+    for i in 0..4u64 { v=v*20+cells[i] }
+    (v+NUMBERS-START_NUMBER)*STEP_BACK%NUMBERS
+}
+// Find a code in a text, whatever stands around it and between its symbols. Nothing comes back
+// without 16 symbols in a row. A code that checks out goes before one that does not.
+fn find_code(text:str) -> Vec<u64> {
+    let chars=Vec.new<u32>()
+    for c in text.chars() { let v:u32=c; chars.push(v) }
+    let spare=Vec.new<u64>()
+    for start in 0..chars.len() {
+        if start>0 && in_word(chars[start-1]) || !in_word(chars[start]) { continue }
+        let cells=Vec.new<u64>()
+        let gap=0u64
+        let i=start
+        while i<chars.len() && cells.len()<CODE_SIZE {
+            let v=symbol_of(chars[i])
+            if v<EMPTY { cells.push(v); gap=0 }
+            else if in_word(chars[i]) || gap>2 { break }
+            else { gap+=1 }
+            i+=1
+        }
+        if cells.len()<CODE_SIZE || (i<chars.len() && in_word(chars[i])) { continue }
+        if well_formed(cells) { return move cells }
+        if spare.is_empty() { spare=move cells }
+    }
+    move spare
+}
+// The table: how many codes, how many batches, the batches as first number, count and days of a
+// trial, then 8 bytes for every code. Zeros stand for a blocked one.
+fn count_at(table:Vec<u8>,at:u64) -> u64 { std.bytes.load_u32_le(table,at).to_u64() }
+fn judge(table:Vec<u8>,cells:Vec<u64>,proof:Vec<u8>) -> Verdict {
+    if !well_formed(cells) { return Verdict {kind:TYPO} }
+    let number=number_of(cells)
+    if number>=count_at(table,0) { return Verdict {kind:UNKNOWN,number} }
+    let at=8+count_at(table,4)*12+number*8
+    let blocked=true
+    let same=proof.len()==8
+    for k in 0..8u64 {
+        if table[at+k]!=0 { blocked=false }
+        if same && table[at+k]!=proof[k] { same=false }
+    }
+    if blocked { return Verdict {kind:BLOCKED,number} }
+    if !same { return Verdict {kind:WRONG,number} }
+    let days=0u64
+    for b in 0..count_at(table,4) {
+        let first=count_at(table,8+b*12)
+        if number>=first && number<first+count_at(table,12+b*12) { days=count_at(table,16+b*12) }
+    }
+    Verdict {kind:RIGHT_CODE,number,days}
+}
+fn trial_since(l:License,number:u64) -> u64 {
+    for t in l.trials { if t.number==number { return t.since } }
+    0
+}
+// The clock may have been set back, but days that went by stay gone.
+fn day_of(l:License,today:u64) -> u64 { std.num.max(l.seen,today) }
+// Days that a trial still has. 0 when it is over.
+fn days_left(v:Verdict,since:u64,day:u64) -> u64 { if day>=since+v.days { 0 } else { since+v.days-day } }
+// Take a code into use. Says OVER when its trial ended on this computer before.
+fn activate(mut l:License,code:str,v:Verdict,today:u64) -> Verdict {
+    if v.kind!=RIGHT_CODE { return v }
+    let day=day_of(l,today)
+    let since=if v.days>0 && trial_since(l,v.number)>0 { trial_since(l,v.number) } else { day }
+    if v.days>0 && days_left(v,since,day)==0 { return Verdict {kind:OVER,number:v.number,days:v.days} }
+    if v.days>0 && trial_since(l,v.number)==0 { l.trials.push(Trial {number:v.number,since}) }
+    l.code=code.clone()
+    l.since=since
+    l.seen=day
+    v
+}

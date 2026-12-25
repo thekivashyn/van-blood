@@ -1,0 +1,375 @@
+namespace van
+// Rhymes follow the sound, not the spelling: "quỳnh" goes with "tình", "hoa" with "ta".
+// The word bank is one block of bytes made by rhymes/make.py. SYLLABLES to BOOKS number
+// its parts in the order in which the script writes them.
+const SYLLABLES:u64 = 1
+const SOUND:u64 = 3
+const TONE:u64 = 4
+const WEIGHT:u64 = 5
+const CODES:u64 = 6
+const SIZE:u64 = 7
+const WORDS:u64 = 8
+const LEVEL:u64 = 10
+const RHYMES:u64 = 11
+const NEAR:u64 = 13
+const LETTERS:u64 = 14
+const ENGLISH:u64 = 18
+const READING:u64 = 20
+const SPOKEN:u64 = 22
+const PHRASES:u64 = 24
+const BOOKS:u64 = 48
+// The tables of phrases have six parts each: syllables, start of every rhyme, then these.
+const RANK:u64 = 2
+const PHRASE_CODES:u64 = 3
+const PHRASE_SIZE:u64 = 4
+const PHRASE_WEIGHT:u64 = 5
+const NONE:u64 = 65535
+const FOREIGN:u64 = 9
+const VOWELS:str = "aàáạảãăằắặẳẵâầấậẩẫeèéẹẻẽêềếệểễiìíịỉĩoòóọỏõôồốộổỗơờớợởỡuùúụủũưừứựửữyỳýỵỷỹ"
+const ONSETS:str = "ngh|ch|gh|gi|kh|ng|nh|ph|qu|th|tr|b|c|d|đ|g|h|k|l|m|n|p|r|s|t|v|x|"
+const DIGITS:str = "không một hai ba bốn năm sáu bảy tám chín"
+
+struct Bank {
+    raw: Vec<u8>
+    at: Vec<u64>
+    letters: Map<str,u64>
+    english: Map<str,u64>
+    vowels: Vec<u32>
+    onsets: Vec<str>
+}
+// One syllable of a line. Tones: 0 none, 1 huyền, 2 sắc, 3 nặng, 4 hỏi, 5 ngã.
+// id is its place in the bank, or NONE.
+struct Heard {
+    word: str
+    rhyme: u64
+    tone: u64
+    id: u64
+}
+struct Section {
+    title: str
+    first: u64            // its items end where the next section starts
+    wide: i32             // the narrowest column that suits them, or 0 to set them like text
+    kind: u64             // how close the rhyme is, shown as a colour
+}
+const EXACT:u64 = 0
+const CLOSE:u64 = 1
+const DOUBLE:u64 = 2
+const PLAIN:u64 = 3
+const OTHER:u64 = 4
+const RARE:u64 = 5
+// An item is 65536 * table + place. Table 1 holds the syllables, 2, 3 and 4 the phrases
+// of that length, 8 the longer ones and FOREIGN the English words.
+struct Hits {
+    items: Vec<u64> = []
+    sections: Vec<Section> = []
+}
+fn byte_at(b:Bank,part:u64,i:u64) -> u64 { b.raw[b.at[part]+i].to_u64() }
+fn short_at(b:Bank,part:u64,i:u64) -> u64 { std.bytes.load_u16_le(b.raw,b.at[part]+i*2).to_u64() }
+fn long_at(b:Bank,part:u64,i:u64) -> u64 { std.bytes.load_u32_le(b.raw,b.at[part]+i*4).to_u64() }
+fn text_at(b:Bank,part:u64,i:u64) -> str {
+    let from=b.at[part+1]
+    std.text.from_utf8_slice(b.raw[from+long_at(b,part,i)..from+long_at(b,part,i+1)]) ?? ""
+}
+fn count_of(b:Bank,part:u64) -> u64 { (b.at[part+1]-b.at[part])/4-1 }
+fn part_of(table:u64) -> u64 { if table==8 { PHRASES+18 } else { PHRASES+(table-2)*6 } }
+fn read_bank(move raw:Vec<u8>) -> Bank {
+    let b=Bank {raw:move raw,at:[],letters:Map.new<str,u64>(),english:Map.new<str,u64>(),vowels:[],onsets:ONSETS.split("|")}
+    for c in VOWELS.chars() { let v:u32=c; b.vowels.push(v) }
+    for i in 0..std.bytes.load_u32_le(b.raw,4).to_u64() { b.at.push(std.bytes.load_u32_le(b.raw,8+i*8).to_u64()) }
+    for i in 0..count_of(b,LETTERS) { b.letters.insert(text_at(b,LETTERS,i),i) }
+    for i in 0..count_of(b,ENGLISH) { b.english.insert(std.text.lower(text_at(b,ENGLISH,i)),i) }
+    b
+}
+fn open_bank() -> Bank needs { Win } {
+    let none:[u8; 0]=[]
+    let raw=Vec.filled(Win.bank(mut none),0u8)
+    let size=raw.len()
+    let _=Win.bank(mut raw.slice_mut(0,size))
+    read_bank(move raw)
+}
+
+// ---- Listening -------------------------------------------------------------
+// Letters and digits make up words. Emoji, quotes and brackets only separate them.
+fn in_word(c:u32) -> bool {
+    (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=0xc0 && c<0x2000) || (c>=0x3040 && c<0xd800)
+}
+fn words(line:str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let word = ""
+    for c in line.chars() {
+        // An apostrophe belongs to the word it follows, as in "don't".
+        if in_word(c) || (!word.is_empty() && (c==39 || c==8217)) { std.text.push_scalar(mut word,c) }
+        else if !word.is_empty() {
+            out.push(move word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { out.push(move word) }
+    move out
+}
+fn vowel(b:Bank,c:u32) -> u64 {
+    for i in 0..b.vowels.len() { if b.vowels[i]==c { return i } }
+    NONE
+}
+// The bank writes the mark in its traditional place: hòa, khỏe, thúy.
+fn standard(b:Bank,onset:str,rhyme:str,tone:u64) -> str {
+    let place=0u64
+    let vowels=0u64
+    let strong=false
+    let length=0u64
+    for c in rhyme.chars() {
+        let i=vowel(b,c)
+        if i<NONE && vowels==length {
+            if i/6==1 || i/6==2 || i/6==4 || i/6==7 || i/6==8 || i/6==10 { place=vowels; strong=true }
+            vowels+=1
+        }
+        length+=1
+    }
+    if !strong { place=if vowels>2 || (vowels==2 && length>2) { 1 } else { 0 } }
+    let out=onset.clone()
+    let k=0u64
+    for c in rhyme.chars() {
+        std.text.push_scalar(mut out,if k==place && tone>0 { b.vowels[vowel(b,c)+tone] } else { c })
+        k+=1
+    }
+    out
+}
+fn find_syllable(b:Bank,word:str) -> u64 {
+    let lo=0u64
+    let hi=count_of(b,SYLLABLES)
+    let from=b.at[SYLLABLES+1]
+    while lo<hi {
+        let mid=(lo+hi)/2
+        match std.bytes.cmp(b.raw[from+long_at(b,SYLLABLES,mid)..from+long_at(b,SYLLABLES,mid+1)],word) {
+            .Less => { lo=mid+1 }
+            .Greater => { hi=mid }
+            .Equal => { return mid }
+        }
+    }
+    NONE
+}
+// Take the first consonants and the tone off a syllable. What is left names its rhyme.
+fn hear_syllable(b:Bank,word:str) -> Option<Heard> {
+    let plain=""
+    let tone=0u64
+    for c in word.chars() {
+        let i=vowel(b,c)
+        if i<NONE {
+            if i%6>0 { tone=i%6 }
+            std.text.push_scalar(mut plain,b.vowels[i-i%6])
+        } else { std.text.push_scalar(mut plain,c) }
+    }
+    for onset in b.onsets {
+        if !plain.starts_with(onset) { continue }
+        let rest="${plain[onset.len()..]}"
+        // "gì", "gìn" and "giếng" begin with a g.
+        if onset=="gi" && (rest.is_empty() || rest.starts_with("ê") || "n m t p ch nh ng".split(" ").contains(rest)) { continue }
+        let name=if onset=="qu" && rest=="ôc" { "uôc" } else { rest.clone() }
+        if b.letters.lookup(name) is .Some(i) {
+            let id=find_syllable(b,standard(b,onset,rest,tone))
+            return .Some(Heard {word:word.clone(),rhyme:byte_at(b,LETTERS+2,i),tone,id})
+        }
+    }
+    .None
+}
+// Append the syllables of a word. An English word or a number sounds like its Vietnamese reading.
+fn hear(b:Bank,word:str,mut out:Vec<Heard>) {
+    let w=std.text.lower(word)
+    let one=hear_syllable(b,w)
+    if one is .Some(s) && s.id<NONE { out.push(s.clone()); return }
+    if b.english.lookup(w) is .Some(i) {
+        let k=long_at(b,SPOKEN,i)
+        while k<long_at(b,SPOKEN,i+1) {
+            out.push(Heard {word:w.clone(),rhyme:byte_at(b,SPOKEN+1,k),tone:byte_at(b,SPOKEN+1,k+1)&7,id:NONE})
+            k+=2
+        }
+        return
+    }
+    if one is .Some(s) { out.push(s.clone()); return }
+    let names=DIGITS.split(" ")
+    for c in w.chars() {
+        if c<48 || c>57 { out.clear(); return }
+        if hear_syllable(b,names[(c-48).to_u64()]) is .Some(s) { out.push(s.clone()) }
+    }
+}
+// The last four syllables of some words. A word nobody can read breaks the chain.
+fn listen(b:Bank,parts:Vec<str>) -> Vec<Heard> {
+    let all=Vec.new<Heard>()
+    for i in parts.len()-std.num.min(4,parts.len())..parts.len() { hear(b,parts[i],mut all) }
+    tail_of(all,std.num.min(4,all.len()))
+}
+
+// ---- Looking up ------------------------------------------------------------
+// tab: 1 to 4 syllables, or 5 for words that fit the meaning of the lines.
+fn search(b:Bank,tail:Vec<Heard>,lines:Vec<str>,tab:i32,filter:i32) -> Hits {
+    if tab==5 { return by_meaning(b,tail,lines,filter) }
+    if tail.is_empty() { return Hits {} }
+    if tab==1 { one_syllable(b,tail[tail.len()-1],filter) } else { several(b,tail,tab.to_u64(),filter) }
+}
+fn item_text(b:Bank,item:u64) -> str {
+    let table=item/65536
+    let i=item%65536
+    if table==1 { return text_at(b,SYLLABLES,i) }
+    if table==FOREIGN { return text_at(b,ENGLISH,i) }
+    let out=""
+    for k in 0..table {
+        let id=short_at(b,part_of(table),i*table+k)
+        if id==NONE { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(text_at(b,SYLLABLES,id))
+    }
+    out
+}
+fn level(tone:u64) -> bool { tone<2 }
+// filter: 0 any tone, 1 the same class (bằng or trắc), 2 exactly the same tone.
+fn fits(tone:u64,want:u64,filter:i32) -> bool {
+    filter==0 || tone==want || (filter==1 && level(tone)==level(want))
+}
+fn begin(mut h:Hits,title:str,wide:i32,kind:u64) {
+    end(mut h)
+    h.sections.push(Section {title:title.clone(),first:h.items.len(),wide,kind})
+}
+// A section without items disappears.
+fn end(mut h:Hits) {
+    let n=h.sections.len()
+    if n>0 && h.sections[n-1].first==h.items.len() { h.sections.truncate(n-1) }
+}
+fn one_syllable(b:Bank,want:Heard,filter:i32) -> Hits {
+    let h=Hits {}
+    let name=text_at(b,RHYMES,want.rhyme)
+    let from=long_at(b,WORDS+1,want.rhyme)
+    let to=long_at(b,WORDS+1,want.rhyme+1)
+    // The same tone, the same class, the other class. Rare words wait at the end.
+    for group in 0..3u64 {
+        if group==0 { begin(mut h,"Vần “$name” cùng dấu",68,EXACT) }
+        if group==1 { begin(mut h,"Vần “$name” khác dấu",68,PLAIN) }
+        for i in from..to {
+            let id=short_at(b,WORDS,i)
+            let mark=byte_at(b,TONE,id)
+            let tone=mark&7
+            let kind=if tone==want.tone { 0u64 } else if level(tone)==level(want.tone) { 1 } else { 2 }
+            if kind==group && mark&32==0 && id!=want.id && fits(tone,want.tone,filter) { h.items.push(65536+id) }
+        }
+    }
+    begin(mut h,"Gần vần “$name”",68,CLOSE)
+    let close=Vec.new<u64>()
+    let rhymes=count_of(b,RHYMES)
+    for r in 0..rhymes {
+        let near=byte_at(b,NEAR,want.rhyme*rhymes+r)
+        if near==0 || near==4 { continue }
+        for i in long_at(b,WORDS+1,r)..long_at(b,WORDS+1,r+1) {
+            let id=short_at(b,WORDS,i)
+            let mark=byte_at(b,TONE,id)
+            if mark&32==0 && fits(mark&7,want.tone,filter) {
+                let same=if level(mark&7)==level(want.tone) { 40u64 } else { 0 }
+                close.push((near*300+same+byte_at(b,LEVEL,id))*65536+id)
+            }
+        }
+    }
+    close.sort_unstable_by({ (x:u64,y:u64) -> std.Ordering => y.cmp(x) })
+    for i in 0..std.num.min(close.len(),96) { h.items.push(65536+close[i]%65536) }
+    english_words(b,[want.clone()],filter,mut h)
+    begin(mut h,"Ít gặp",68,RARE)
+    for i in from..to {
+        let id=short_at(b,WORDS,i)
+        let mark=byte_at(b,TONE,id)
+        if mark&32>0 && id!=want.id && fits(mark&7,want.tone,filter) { h.items.push(65536+id) }
+    }
+    end(mut h)
+    h
+}
+// English words whose last syllables sound like all of these.
+fn english_words(b:Bank,tail:Vec<Heard>,filter:i32,mut h:Hits) {
+    begin(mut h,"Tiếng Anh, đọc kiểu Việt",132,OTHER)
+    for i in 0..count_of(b,ENGLISH) {
+        let from=long_at(b,SPOKEN,i)
+        let to=long_at(b,SPOKEN,i+1)
+        let n=0u64
+        while n<tail.len() && to-from>=n*2+2 && byte_at(b,SPOKEN+1,to-n*2-2)==tail[tail.len()-1-n].rhyme { n+=1 }
+        if n<tail.len() || !fits(byte_at(b,SPOKEN+1,to-1)&7,tail[n-1].tone,filter) { continue }
+        if std.text.lower(text_at(b,ENGLISH,i))!=tail[n-1].word { h.items.push(65536*FOREIGN+i) }
+    }
+}
+fn rhyme_names(b:Bank,tail:Vec<Heard>,n:u64) -> str {
+    let out=""
+    for i in tail.len()-n..tail.len() {
+        if !out.is_empty() { out.push(" – ") }
+        out.push(text_at(b,RHYMES,tail[i].rhyme))
+    }
+    out
+}
+fn several(b:Bank,tail:Vec<Heard>,table:u64,filter:i32) -> Hits {
+    let h=Hits {}
+    let part=part_of(table)
+    let want=tail[tail.len()-1].clone()
+    let most=std.num.min(table,tail.len())
+    let wide=if table<4 { 112i32 } else { 165 }
+    // Group 0 ends in the same word. The others are numbered by how many syllables rhyme.
+    let found=Vec.new<Vec<u64>>()
+    let close=Vec.new<u64>()
+    for _ in 0..=most { found.push([]) }
+    for i in long_at(b,part+1,want.rhyme)..long_at(b,part+1,want.rhyme+1) {
+        let last=short_at(b,part,i*table+table-1)
+        let tone=byte_at(b,TONE,last)&7
+        if !fits(tone,want.tone,filter) { continue }
+        // Phrases are stored best first. Those that go up and down like the line move ahead.
+        let n=1u64
+        let falls=if level(tone)==level(want.tone) { 0u64 } else { 8 }
+        while n<most {
+            let id=short_at(b,part,i*table+table-1-n)
+            let heard=tail[tail.len()-1-n].clone()
+            if byte_at(b,SOUND,id)!=heard.rhyme { break }
+            if level(byte_at(b,TONE,id)&7)!=level(heard.tone) { falls+=if n==1 { 4 } else if n==2 { 2 } else { 1 } }
+            n+=1
+        }
+        if last==want.id { n=0 }
+        if n==1 && table==2 && most>1 && close_to(b,byte_at(b,SOUND,short_at(b,part,i*2)),tail[tail.len()-2].rhyme)>1 { close.push(falls*65536+i) }
+        else { found[n].push(falls*65536+i) }
+    }
+    if table==2 && most>1 {
+        let before=tail[tail.len()-2].rhyme
+        for r in 0..count_of(b,RHYMES) {
+            if close_to(b,want.rhyme,r)!=3 { continue }
+            for i in long_at(b,part+1,r)..long_at(b,part+1,r+1) {
+                if byte_at(b,SOUND,short_at(b,part,i*2))==before && fits(byte_at(b,TONE,short_at(b,part,i*2+1))&7,want.tone,filter) { close.push(16*65536+i) }
+            }
+        }
+    }
+    let n=most
+    while n>0 {
+        let names=rhyme_names(b,tail,n)
+        if n==1 { begin(mut h,"Vần “$names” ở chữ cuối",wide,PLAIN) }
+        else { begin(mut h,"${if n==2 { "Vần đôi" } else if n==3 { "Vần ba" } else { "Vần bốn" }} “$names”",wide,if n==2 { DOUBLE } else { EXACT }) }
+        add_items(mut h,table,mut found[n])
+        if n==2 && table==2 {
+            begin(mut h,"Gần vần đôi",wide,CLOSE)
+            add_items(mut h,table,mut close)
+        }
+        if n==most && most>1 { english_words(b,tail_of(tail,most),filter,mut h) }
+        n-=1
+    }
+    if table==4 { longer(b,want,filter,mut h) }
+    begin(mut h,"Cùng chữ “${want.word}”",wide,RARE)
+    add_items(mut h,table,mut found[0])
+    end(mut h)
+    h
+}
+fn add_items(mut h:Hits,table:u64,mut keys:Vec<u64>) {
+    keys.sort_unstable()
+    for k in keys { h.items.push(65536*table+k%65536) }
+}
+fn tail_of(tail:Vec<Heard>,n:u64) -> Vec<Heard> {
+    let out=Vec.new<Heard>()
+    for i in tail.len()-n..tail.len() { out.push(tail[i].clone()) }
+    move out
+}
+// 4 the same rhyme, 3 very near, 2 near, 1 loose, 0 unrelated.
+fn close_to(b:Bank,x:u64,y:u64) -> u64 { byte_at(b,NEAR,x*count_of(b,RHYMES)+y) }
+fn longer(b:Bank,want:Heard,filter:i32,mut h:Hits) {
+    let part=part_of(8)
+    begin(mut h,"Câu dài hơn",240,OTHER)
+    for i in long_at(b,part+1,want.rhyme)..long_at(b,part+1,want.rhyme+1) {
+        let last=short_at(b,part,i*8+7)
+        if last!=want.id && fits(byte_at(b,TONE,last)&7,want.tone,filter) { h.items.push(65536*8+i) }
+    }
+}

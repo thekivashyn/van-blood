@@ -1,0 +1,110 @@
+namespace van
+// What the app says about itself. release.py makes sure that this version, package.blood, van.rc
+// and CHANGELOG.md agree.
+const VERSION:str = "0.9.0"
+const VERSION_NUMBER:i32 = 900    // 10000 * major + 100 * minor + patch
+// Where people get a code: the words on a button and the page it opens, such as "Nhắn Zalo" and
+// "https://zalo.me/…". While they are empty the app says to ask whoever sent it.
+const CONTACT:str = ""
+const CONTACT_LINK:str = ""
+// Where the newest version is handed out, for people and for the VẦN they have, see update.c and updates.py. Every VẦN
+// out there looks at this address, so it has to stay.
+const RELEASES:str = "https://github.com/thekivashyn/van-blood/releases/latest"
+// What people notice about this version, at most eight lines. The rest belongs in CHANGELOG.md.
+fn news() -> Vec<str> { [
+    "Tự lên bản mới|Có bản mới là VẦN tự tải trong lúc bạn viết. Lần sau mở lên đã là bản mới.",
+    "Muốn lên ngay|Bấm nút vàng góc trên. VẦN lưu bài rồi mở lại sau một hai giây.",
+    "Bật tắt được|Bấm ⋯ góc trên, Về VẦN: tìm bản mới, hoặc tắt phần tự lên bản mới.",
+    "Vẫn riêng tư|VẦN chỉ lên mạng để hỏi bản mới. Lời, bản thu và mã không rời khỏi máy.",
+    "Mở bằng mã|Nhập một lần, từ đó về sau mở lên là viết. Lên bản mới không phải nhập lại.",
+    "Đặt ra màn hình|Bấm ⋯ góc trên. VẦN tự chép vào máy, có biểu tượng, gỡ được như app thường.",
+    "Kho vần mới|Dựng lại từ nguồn mở, thêm tiếng, thêm thành ngữ và câu cửa miệng."
+] }
+fn sources() -> Vec<str> { [
+    "Phông chữ",
+    "Be Vietnam Pro|The Be Vietnam Pro Project Authors, giấy phép SIL Open Font License 1.1",
+    "Kho vần, phát hành lại theo giấy phép CC BY-SA 4.0",
+    "Wiktionary|Người viết Wiktionary tiếng Việt và tiếng Anh, CC BY-SA 4.0: tiếng và từ ghép",
+    "OpenSubtitles 2018|opensubtitles.org, qua OPUS (Lison và Tiedemann, 2016): cụm từ đời thường, nghĩa",
+    "FrequencyWords|Hermit Dave, CC BY-SA 4.0: từ nào hay gặp",
+    "Wikisource, Wikiquote|Người viết Wikisource và Wikiquote tiếng Việt, CC BY-SA 4.0: thơ, tục ngữ",
+    "Phần mềm",
+    "Blood|Anomaly, giấy phép MIT: ngôn ngữ và thư viện dùng để viết VẦN"
+] }
+
+// ---- Cards -----------------------------------------------------------------
+// What covers the page while a.help is set.
+const KEYS:i32 = 0
+const NEWS:i32 = 1
+const SOURCES:i32 = 2
+fn short_version() -> str { spoken(VERSION_NUMBER) }
+fn show_card(mut a:Studio,card:i32) needs { Win } {
+    a.help= !a.help || a.card!=card
+    a.card=card
+    Win.rewind(3)
+}
+fn text_card(title:str,rows:Vec<str>,w:i32,y:i32,h:i32) needs { Win } {
+    let wide=std.num.min(1000,w-40)
+    let x=(w-wide)/2
+    let tall=rows.len().to_i32()*42+8
+    let high=std.num.min(h,tall+92)
+    card(x,y,wide,high)
+    Win.text(x+32,y+22,wide-100,40,22,BOLD,WHITE,0,title)
+    ghost(BACK,x+wide-54,y+22,36,36,PAPER,MUTED,"\u{e711}",13)
+    let _=Win.pane(3,x+2,y+74,wide-8,high-82,tall)
+    for i in 0..rows.len() {
+        let top=y+76+i.to_i32()*42
+        let cut=rows[i].split("|")
+        if cut.len()<2 { Win.text(x+32,top+6,wide-64,30,13,BOLD+SPACED,GOLD,0,cut[0]); continue }
+        Win.text(x+32,top,190,30,14,SEMIBOLD,WHITE,0,cut[0])
+        Win.text(x+226,top,wide-260,30,14,REGULAR,0xc3c6d0,0,cut[1])
+    }
+    Win.pane_end(3,PAPER)
+}
+
+// ---- The menu --------------------------------------------------------------
+fn code_label(a:Studio) -> str {
+    if a.pass.days==0 { "Mã số ${a.pass.number+1}, dùng mãi" } else { "Mã số ${a.pass.number+1}, dùng thử còn ${a.trial_left} ngày" }
+}
+fn about_menu(a:Studio) needs { Win } {
+    let rows=menu_title("VẦN $VERSION  ·  ${code_label(a)}")
+    rows.push(menu_row(NEWS_CARD,"\u{e734}","Có gì mới",""))
+    rows.push(newer_rows(a))
+    rows.push(MENU_LINE)
+    rows.push(menu_row(NEW_CODE,"\u{e8d7}","Nhập mã khác",""))
+    rows.push(MENU_LINE)
+    rows.push(menu_row(DATA_FOLDER,"\u{e838}","Mở thư mục dữ liệu",""))
+    rows.push(menu_row(SOURCES_CARD,"\u{e946}","Nguồn và giấy phép",""))
+    drop_menu(VIEW_MENU,rows)
+}
+fn on_about(mut a:Studio,id:i32) -> bool needs { Win } {
+    if id==ABOUT { about_menu(a) }
+    else if id==NEWS_CARD { show_card(mut a,NEWS) }
+    else if id==SOURCES_CARD { show_card(mut a,SOURCES) }
+    else if id==NEW_CODE { a.wish=true }
+    else if id==DATA_FOLDER { Win.browse(a.base) }
+    else if id==ERROR_FILE { Win.explore(std.path.join(a.base,"loi-truoc.txt")) }
+    else if id==SETTLE_IN { let _=Win.home(1) }
+    else if on_newer(mut a,id) {}
+    else if id==SETTLED { toast(a,if Win.home(4)==1 { "Đã đặt VẦN ra màn hình và menu Start" } else { "Chưa đặt được VẦN ra màn hình" }) }
+    else { return false }
+    true
+}
+@derive(Copy)
+struct Start {
+    fresh: bool = false           // there were no songs yet
+    updated: bool = false         // another version ran last
+    entered: bool = false         // the first code on this computer
+}
+// One line at the start, and only when there is something to say.
+fn greet(mut a:Studio,start:Start) needs { Win } {
+    if Win.home(3)==1 { toast(a,"Lần trước VẦN bị tắt ngang\tXem tệp lỗi\t$ERROR_FILE") }
+    else if a.pass.days>0 && a.trial_left<=7 { toast(a,"Còn ${a.trial_left} ngày dùng thử, bài sẽ không mất\tNhập mã khác\t$NEW_CODE") }
+    else if start.updated { toast(a,"Đã lên VẦN ${short_version()}\tCó gì mới\t$NEWS_CARD") }
+    else if start.entered && Win.home(0)==0 { toast(a,"Đặt VẦN ra màn hình để lần sau mở cho nhanh\tĐặt luôn\t$SETTLE_IN") }
+    else if !a.lib.greeted {
+        toast(a,"Nhấn Tab để phát và dừng beat ngay khi đang gõ\tXem phím tắt\t$HELP")
+        a.lib.greeted=true
+        a.dirty=true
+    }
+}

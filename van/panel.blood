@@ -1,0 +1,445 @@
+namespace van
+// The panel on the right: rhymes, notes and voice takes.
+// Which words the rhymes listen to, how results are set in rows, how all of it looks.
+const TILE_H:i32 = 38
+const HEADING_H:i32 = 38
+const PAUSE:u64 = 90              // milliseconds without typing before the list turns over
+
+// A row of tiles, or the heading of a section.
+@derive(Copy)
+struct Row {
+    y: i32
+    first: u64                    // an item, or a section when count is 0
+    count: u64
+    cols: i32                     // 0 for tiles as wide as their text
+}
+fn last_words(parts:Vec<str>,n:u64) -> str {
+    let out=""
+    for i in parts.len()-std.num.min(n,parts.len())..parts.len() {
+        if !out.is_empty() { out.push(" ") }
+        out.push(parts[i])
+    }
+    std.text.lower(out)
+}
+fn panel_width(w:i32) -> i32 { std.num.clamp(w*28/100,316,430) }
+
+// ---- Listening -------------------------------------------------------------
+fn has_words(s:Score,i:u64) -> bool { i<s.lines.len() && s.lines[i].kind==LYRIC && !s.lines[i].words.is_empty() }
+// The nearest line of lyrics above, from 1, or 0. It has to be in the same section unless far.
+fn line_above(s:Score,line:i32,far:bool) -> i32 {
+    let i=line-2
+    while i>=0 {
+        let k=i.to_u64()
+        if k<s.lines.len() {
+            if s.lines[k].kind==HEADING && !far { return 0 }
+            if has_words(s,k) { return i+1 }
+        }
+        i-=1
+    }
+    0
+}
+fn body_at(a:Studio,line:i32) -> str { if line>0 && line.to_u64()<=a.body.len() { a.body[line.to_u64()-1].clone() } else { "" } }
+// While a line is being written it has to rhyme with the line above it, so that is what the
+// panel listens to. Selected words, a chosen line, a pin and typed words come before that.
+fn choose_words(mut a:Studio) -> Vec<str> needs { Win } {
+    if a.hold==1 { a.source="Đã ghim"; return words(a.held) }
+    if a.hold==2 { a.source="Từ đang tra"; return words(read_control(R_SEARCH)) }
+    if a.picked_on!=a.line { a.picked=0 }
+    let selected=read_control(R_SELECTED)
+    if !selected.contains("\r") && !selected.contains("\n") {
+        let parts=words(selected)
+        if !parts.is_empty() && parts.len()<9 { a.source="Chữ đang bôi đen"; return move parts }
+    }
+    if a.picked>0 {
+        a.source=if a.picked==a.line { "Cuối dòng này" } else { "Cuối dòng ${line_number(a,a.picked)}" }
+        return words(body_at(a,a.picked))
+    }
+    let up=line_above(a.score,a.line,false)
+    if up>0 { a.source="Cuối dòng trên"; return words(body_at(a,up)) }
+    let own=words(body_at(a,a.line))
+    if !own.is_empty() && heading_name(body_at(a,a.line)).is_empty() { a.source="Cuối dòng này"; return move own }
+    let far=line_above(a.score,a.line,true)
+    if far==0 {
+        // At the very top, the line that follows leads.
+        let next=next_lyric(a.score,a.line-1)
+        if next<0 { a.source=""; return [] }
+        a.source="Cuối dòng dưới"
+        return words(body_at(a,next+1))
+    }
+    a.source="Cuối đoạn trên"
+    words(body_at(a,far))
+}
+fn line_number(a:Studio,line:i32) -> i32 { if line>0 && line.to_u64()<=a.score.lines.len() { a.score.lines[line.to_u64()-1].num } else { 0 } }
+// The ends of the lines around the caret, one click away.
+fn find_chips(mut a:Studio) {
+    a.chips.clear()
+    let line=a.line
+    let seen=Vec.new<str>()
+    for step in 0..5 {
+        if step>0 {
+            line=line_above(a.score,line,false)
+            if line==0 { return }
+        }
+        if !has_words(a.score,(line-1).to_u64()) { continue }
+        let word=last_words(words(body_at(a,line)),1)
+        if seen.contains(word) { continue }
+        seen.push(word.clone())
+        a.chips.push(Chip {line,words:move word})
+    }
+}
+fn look(mut a:Studio,b:Bank) needs { Win } {
+    let typing=a.typing
+    a.look_at=0
+    a.typing=false
+    let here=body_at(a,a.line)
+    if a.hold==0 && !a.after.is_empty() {
+        // The list stays after an insertion, so another word can be tried.
+        if here==a.after { return }
+        a.after=""
+    }
+    let parts=choose_words(mut a)
+    find_chips(mut a)
+    let tail=listen(b,parts)
+    // Half a word has no rhymes yet. Keep the list until it is finished.
+    if a.hold==0 && typing && tail.is_empty() && !parts.is_empty() { return }
+    let tab=a.lib.tab
+    let said=last_words(parts,if tab<5 { tab.to_u64() } else { 1 })
+    if a.hold<2 && said!=a.said { Win.set(F_SEARCH,said) }
+    let near=Vec.new<str>()
+    if tab==5 {
+        if a.hold==2 { near.push(read_control(R_SEARCH)) }
+        else {
+            // The meaning comes from the line itself and the two above it.
+            if has_words(a.score,(a.line-1).to_u64()) { near.push(here.clone()) }
+            let line=a.line
+            while near.len()<3 {
+                line=line_above(a.score,line,true)
+                if line==0 { break }
+                near.push(body_at(a,line))
+            }
+        }
+    }
+    let ask="$tab ${a.lib.tone} $said"
+    for part in near { ask.push("|"); ask.push(part) }
+    a.said=move said
+    a.tail=move tail
+    if ask==a.asked { return }
+    a.asked=move ask
+    a.hits=search(b,a.tail,near,tab,a.lib.tone)
+    a.laid= -1
+    Win.rewind(1)
+}
+fn look_again(mut a:Studio,b:Bank) needs { Win } {
+    a.after=""
+    look(mut a,b)
+}
+// The line changed: look at it once the typing pauses.
+fn look_soon(mut a:Studio,typing:bool) needs { std.sys.Clock } {
+    a.look_at=std.sys.Clock.now()
+    if typing { a.typing=true }
+}
+fn look_wait(a:Studio) -> i32 needs { std.sys.Clock } {
+    PAUSE.to_i32()-std.num.min((std.sys.Clock.now()-a.look_at)/1000000,1000).to_i32()
+}
+fn pin(mut a:Studio,b:Bank) needs { Win } {
+    if a.hold==1 { a.hold=0 }
+    else {
+        let parts=choose_words(mut a)
+        if parts.is_empty() { return }
+        a.held=last_words(parts,4)
+        a.hold=1
+    }
+    a.said="\n"
+    look_again(mut a,b)
+}
+fn follow_line(mut a:Studio,b:Bank) needs { Win } {
+    a.hold=0
+    a.said="\n"
+    look_again(mut a,b)
+}
+// Look up any words, as if they had been typed into the search box.
+fn look_up(mut a:Studio,b:Bank,what:str) needs { Win } {
+    a.panel=0
+    a.hold=2
+    a.said=what.clone()
+    Win.set(F_SEARCH,what)
+    look_again(mut a,b)
+}
+
+// ---- Rows ------------------------------------------------------------------
+fn syllable_in(b:Bank,item:u64,k:u64) -> u64 {
+    let table=item/65536
+    if table==1 { item%65536 } else { short_at(b,part_of(table),item%65536*table+k) }
+}
+// The width of a phrase is the sum of its syllables, and those are measured only once.
+fn measure_item(mut a:Studio,b:Bank,item:u64) needs { Win } {
+    if item/65536==FOREIGN { return }
+    for k in 0..item/65536 {
+        let id=syllable_in(b,item,k)
+        if id<NONE && a.widths[id]==0 { a.widths[id]=Win.measure(14,REGULAR,text_at(b,SYLLABLES,id)) }
+    }
+}
+fn item_width(a:Studio,b:Bank,item:u64) -> i32 needs { Win } {
+    let i=item%65536
+    if item/65536==FOREIGN { return Win.measure(14,REGULAR,text_at(b,ENGLISH,i))+Win.measure(12,REGULAR,text_at(b,READING,i))+8 }
+    let sum= -4i32
+    for k in 0..item/65536 {
+        let id=syllable_in(b,item,k)
+        if id<NONE { sum+=a.widths[id]+4 }
+    }
+    sum
+}
+// How many columns, or units of width, an item needs.
+fn item_span(wide:i32,cols:i32,inner:i32) -> i32 {
+    if cols==0 { return std.num.clamp(wide+30,56,inner+6) }
+    let col=(inner+6)/cols
+    std.num.clamp((wide+16+col-1)/col,1,cols)
+}
+fn arrange(mut a:Studio,b:Bank,inner:i32) needs { Win } {
+    if a.laid==inner { return }
+    a.laid=inner
+    a.lines.clear()
+    if a.widths.is_empty() { a.widths=Vec.filled(count_of(b,SYLLABLES),0i32) }
+    let y=0i32
+    let n=a.hits.sections.len()
+    for s in 0..n {
+        let last=if s+1<n { a.hits.sections[s+1].first } else { a.hits.items.len() }
+        let wide=a.hits.sections[s].wide
+        let cols=if wide==0 { 0 } else { std.num.max(1,(inner+6)/wide) }
+        let room=if wide==0 { inner+6 } else { cols }
+        a.lines.push(Row {y,first:s,count:0,cols})
+        y+=HEADING_H
+        let i=a.hits.sections[s].first
+        while i<last {
+            let from=i
+            let used=0i32
+            while i<last && used<room {
+                let need=1i32
+                if cols!=1 {
+                    let item=a.hits.items[i]
+                    measure_item(mut a,b,item)
+                    need=item_span(item_width(a,b,item),cols,inner)
+                }
+                if used>0 && used+need>room { break }
+                used+=need
+                i+=1
+            }
+            a.lines.push(Row {y,first:from,count:i-from,cols})
+            y+=TILE_H
+        }
+        y+=8
+    }
+    a.tall=std.num.max(0,y-14)
+}
+fn kind_color(kind:u64) -> i32 {
+    let colors=[GOLD,MINT,0xff9f6b,0x84bcff,0xb9a0ff,FAINT]
+    colors[kind%6]
+}
+fn draw_tile(b:Bank,item:u64,x:i32,y:i32,w:i32,tint:i32,id:i32,one:bool,key:i32) needs { Win } {
+    Win.box(x,y,w,TILE_H-6,8,Win.glow(id,Win.mix(TILE,tint,14),0x4a3f22),id)
+    let ink=Win.glow(id,0xe9eaf0,0xffe08a)
+    if item/65536==FOREIGN {
+        let name=text_at(b,ENGLISH,item%65536)
+        let read=text_at(b,READING,item%65536)
+        let first=Win.measure(14,REGULAR,name)
+        let all=first+8+Win.measure(12,REGULAR,read)
+        let left=x+std.num.max(8,(w-all)/2)
+        Win.text(left,y,first+2,TILE_H-6,14,REGULAR,ink,0,name)
+        Win.text(left+first+8,y+1,x+w-left-first-10,TILE_H-6,12,REGULAR,Win.glow(id,FAINT,GOLD),0,read)
+    } else if one { Win.text(x+12,y,w-20,TILE_H-6,14,REGULAR,ink,0,item_text(b,item)) }
+    else { Win.text(x+2,y,w-4,TILE_H-6,14,REGULAR,ink,1,item_text(b,item)) }
+    if key>0 {
+        Win.box(x-3,y-4,18,18,6,GOLD,0)
+        Win.text(x-3,y-4,18,18,11,BOLD,INK,1,"$key")
+    }
+}
+// Only the rows in view are drawn, however long the list is.
+fn draw_rows(mut a:Studio,b:Bank,left:i32,top:i32,inner:i32,height:i32) needs { Win } {
+    let off=Win.pane(1,left-4,top,inner+19,height,a.tall)
+    let alt=Win.metric(15)==1
+    a.quick.clear()
+    let r=0u64
+    let hi=a.lines.len()
+    while r<hi {
+        let mid=(r+hi)/2
+        if a.lines[mid].y+TILE_H<=off { r=mid+1 } else { hi=mid }
+    }
+    let tint=GOLD
+    let k=r
+    while k>0 && k<a.lines.len() && a.lines[k].count>0 { k-=1 }
+    if k<a.lines.len() { tint=kind_color(a.hits.sections[a.lines[k].first].kind) }
+    while r<a.lines.len() && a.lines[r].y<off+height {
+        let row=a.lines[r]
+        let y=top+row.y
+        r+=1
+        if row.count==0 {
+            let s=row.first
+            let to=if s+1<a.hits.sections.len() { a.hits.sections[s+1].first } else { a.hits.items.len() }
+            let n=to-a.hits.sections[s].first
+            tint=kind_color(a.hits.sections[s].kind)
+            Win.box(left,y+13,3,13,2,tint,0)
+            Win.text(left+11,y+5,inner-60,28,13,SEMIBOLD,0xc8cbd6,0,a.hits.sections[s].title)
+            Win.text(left+inner-46,y+5,46,28,12,MEDIUM,FAINT,2,"$n")
+            continue
+        }
+        let spans=Vec.new<i32>()
+        let used=0i32
+        for i in row.first..row.first+row.count {
+            let need=if row.cols==1 { 1 } else { item_span(item_width(a,b,a.hits.items[i]),row.cols,inner) }
+            spans.push(need)
+            used+=need
+        }
+        let more=r<a.lines.len() && a.lines[r].count>0
+        let room=if row.cols==0 { inner+6 } else { row.cols }
+        // Full rows reach the right edge. The last one keeps its natural width.
+        let spare=if more { room-used } else { 0 }
+        let at=0i32
+        for j in 0..row.count {
+            let share=if row.cols==0 { spare*(j.to_i32()+1)/row.count.to_i32()-spare*j.to_i32()/row.count.to_i32() } else if j+1==row.count { spare } else { 0 }
+            let next=at+spans[j]+share
+            let x0=if row.cols==0 { at } else { at*(inner+6)/row.cols }
+            let x1=if row.cols==0 { next } else { next*(inner+6)/row.cols }
+            // Alt and a digit insert the first nine results in view.
+            let key=0i32
+            if row.y>=off-4 && a.quick.len()<9 {
+                a.quick.push(row.first+j)
+                if alt { key=a.quick.len().to_i32() }
+            }
+            draw_tile(b,a.hits.items[row.first+j],left+x0,y,x1-x0-6,tint,TILES+(row.first+j).to_i32(),row.cols==1,key)
+            at=next
+        }
+    }
+    Win.pane_end(1,PAPER)
+}
+
+// ---- Controls --------------------------------------------------------------
+fn tone_labels(a:Studio) -> [str; 3] {
+    if a.tail.is_empty() { return ["Mọi dấu","Cùng thanh","Cùng dấu"] }
+    let tone=a.tail[a.tail.len()-1].tone
+    let names=["Không dấu","Dấu huyền","Dấu sắc","Dấu nặng","Dấu hỏi","Dấu ngã"]
+    ["Mọi dấu",if tone<2 { "Thanh bằng" } else { "Thanh trắc" },names[tone].clone()]
+}
+// A row of choices with a mark that slides to the chosen one. Labels may be wider or narrower.
+fn choices(first:i32,labels:Vec<str>,chosen:i32,slot:i32,x:i32,y:i32,w:i32,h:i32,size:i32) needs { Win } {
+    let n=labels.len().to_i32()
+    let texts=0i32
+    for s in labels { texts+=Win.measure(size,SEMIBOLD,s) }
+    let pad=(w-6-texts)/n
+    Win.box(x,y,w,h,h/3,INK,0)
+    let left=x+3
+    let from=0i32
+    let wide=0i32
+    for i in 0..labels.len() {
+        let need=Win.measure(size,SEMIBOLD,labels[i])+pad
+        if i.to_i32()==chosen { from=left; wide=need }
+        left+=need
+    }
+    Win.box(x+3+Win.ease(slot,from-x-3),y+3,Win.ease(slot+1,wide),h-6,h/3-2,0x2c2f3a,0)
+    left=x+3
+    for i in 0..labels.len() {
+        let need=Win.measure(size,SEMIBOLD,labels[i])+pad
+        let id=first+i.to_i32()
+        Win.box(left,y,need,h,0,BARE,id)
+        Win.text(left,y,need,h,size,SEMIBOLD,if i.to_i32()==chosen { 0xffdc78 } else { Win.glow(id,MUTED,WHITE) },1,labels[i])
+        left+=need
+    }
+}
+fn right_panel(mut a:Studio,b:Bank,x:i32,y:i32,width:i32,height:i32) needs { Win } {
+    card(x,y,width,height)
+    let left=x+14
+    let inner=width-28
+    let takes=a.lib.songs[song(a)].takes.len()
+    choices(PANEL_TABS,["Vần","Nháp",if takes>0 { "Bản thu ($takes)" } else { "Bản thu" }],a.panel,10,left,y+12,inner,36,13)
+    if a.panel!=0 { Win.place(F_SEARCH,0,0,0,0) }
+    if a.panel!=1 { Win.place(F_NOTES,0,0,0,0) }
+    let top=y+58
+    if a.panel==1 {
+        Win.place(F_NOTES,left+4,top+6,inner-8,height-76)
+        Win.claim(F_NOTES,x,top,width,height-58)
+    } else if a.panel==2 { take_list(a,left,top,inner,height-66) }
+    else { rhymes(mut a,b,left,top,inner,height-62) }
+}
+fn rhymes(mut a:Studio,b:Bank,left:i32,top:i32,inner:i32,height:i32) needs { Win } {
+    let end=left+inner
+    // The search box shows the words behind the list, and takes others.
+    let lit=Win.ease(4,if Win.metric(9)==F_SEARCH { 255 } else { 0 })
+    let clear=a.hold==2
+    Win.frame(left,top,inner,40,11,Win.mix(EDGE,0x9a8038,lit),INK,INK,FIND)
+    Win.text(left+9,top,24,40,14,ICONS,if clear { GOLD } else { MUTED },1,"\u{e721}")
+    Win.place(F_SEARCH,left+38,top+8,inner-(if clear { 112 } else { 82 }),24)
+    if clear { ghost(CLEAR_FIND,end-68,top+6,28,28,INK,MUTED,"\u{e711}",11); Win.tip("Quay lại theo dòng đang viết\tEsc") }
+    let pinned=a.hold==1
+    if pinned { Win.box(end-36,top+5,30,30,8,GOLD_DIM,0) }
+    ghost(PIN,end-36,top+5,30,30,INK,if pinned { GOLD } else { MUTED },if pinned { "\u{e840}" } else { "\u{e718}" },14)
+    Win.tip(if pinned { "Bỏ ghim" } else { "Ghim từ này để danh sách đứng yên" })
+    // Where the words come from, and the ends of other lines.
+    let y1=top+48
+    let at=left
+    if !a.source.is_empty() {
+        let w=Win.measure(12,MEDIUM,a.source)+4
+        Win.text(at,y1,w,26,12,MEDIUM,FAINT,0,a.source)
+        at+=w+6
+    }
+    for i in 0..a.chips.len() {
+        let id=CHIPS+i.to_i32()
+        let w=Win.measure(13,MEDIUM,a.chips[i].words)+20
+        if at+w>end { break }
+        let on=a.hold==0 && a.said.ends_with(a.chips[i].words) && a.source.starts_with("Cuối")
+        Win.box(at,y1,w,26,13,if on { GOLD_DIM } else { Win.glow(id,TILE,0x343743) },id)
+        Win.text(at,y1,w,26,13,MEDIUM,if on { GOLD } else { Win.glow(id,0xc4c7d1,WHITE) },1,a.chips[i].words)
+        Win.tip(if a.chips[i].line==a.line { "Vần với cuối dòng này" } else { "Vần với cuối dòng ${line_number(a,a.chips[i].line)}" })
+        at+=w+6
+    }
+    choices(TAB_1,["1 chữ","2 chữ","3 chữ","4 chữ","Hợp ý"],a.lib.tab-1,12,left,top+82,inner,34,13)
+    let labels=tone_labels(a)
+    let from=left
+    for i in 0..3u64 {
+        let id=TONE_1+i.to_i32()
+        let wide=Win.measure(12,MEDIUM,labels[i])+22
+        let on=a.lib.tone==i.to_i32()
+        if on { Win.box(from,top+124,wide,26,13,GOLD_DIM,id) } else { Win.frame(from,top+124,wide,26,13,Win.glow(id,EDGE,0x4a4d5a),PAPER,PAPER,id) }
+        Win.text(from,top+124,wide,26,12,MEDIUM,if on { 0xffdc78 } else { Win.glow(id,MUTED,WHITE) },1,labels[i])
+        from+=wide+6
+    }
+    let list=top+158
+    if a.hits.items.is_empty() {
+        let waiting=a.said.trim().is_empty()
+        Win.text(left,list+40,inner,44,26,ICONS,0x5b5f6c,1,"\u{e8d6}")
+        Win.text(left,list+92,inner,26,15,SEMIBOLD,WHITE,1,if waiting { "Viết một câu, vần sẽ hiện ở đây" } else { "Chưa có vần cho phần này" })
+        Win.text(left,list+118,inner,24,13,REGULAR,MUTED,1,if waiting { "hoặc gõ từ bất kỳ vào ô phía trên" } else if a.lib.tone>0 { "Thử chọn “Mọi dấu”" } else if a.lib.tab==5 { "Thử một từ khác" } else { "Thử số chữ khác hoặc mục Hợp ý" })
+        return
+    }
+    draw_rows(mut a,b,left,list,inner,height-158)
+}
+fn take_list(a:Studio,left:i32,top:i32,inner:i32,height:i32) needs { Win } {
+    let i=song(a)
+    let label=if a.counting { take_label(a) } else if a.recording { "Dừng thu ${take_label(a)}" } else { "Thu giọng" }
+    let word=Win.measure(14,SEMIBOLD+STEADY,label)
+    Win.box(left,top,inner,42,11,if a.recording { Win.glow(RECORD,0x5a2526,0x743032) } else { Win.glow(RECORD,0x2c2023,0x422c30) },RECORD)
+    Win.tip("Thu và dừng\tCtrl + R")
+    let at=left+(inner-word)/2
+    if a.recording { Win.box(at-16,top+16,10,10,2,RED,0) } else { Win.box(at-17,top+15,11,11,6,RED,0) }
+    Win.text(at+6,top,word+4,42,14,SEMIBOLD+STEADY,if a.recording { WHITE } else { 0xffb0a2 },0,label)
+    let n=a.lib.songs[i].takes.len()
+    if n==0 {
+        Win.text(left,top+92,inner,44,26,ICONS,0x5b5f6c,1,"\u{e720}")
+        Win.text(left,top+142,inner,26,15,SEMIBOLD,WHITE,1,"Thu nháp ngay trên beat")
+        Win.text(left+8,top+170,inner-16,90,13,REGULAR,MUTED,3,"Beat chạy trước một ô nhịp để lấy hơi, rồi giọng được thu cùng beat. Nên đeo tai nghe để beat không lọt vào micro.")
+        return
+    }
+    let _=Win.pane(4,left-4,top+54,inner+18,height-54,n.to_i32()*58)
+    for k in 0..n {
+        // The newest take is on top.
+        let j=n-1-k
+        let y=top+54+k.to_i32()*58
+        let id=TAKES+j.to_i32()
+        let on=a.hearing==j.to_i32()
+        Win.box(left,y,inner,52,10,if on { 0x2e2a1f } else { Win.glow(id,TILE,0x2a2d37) },id)
+        Win.box(left+10,y+10,32,32,16,if on { GOLD } else { 0x33363f },0)
+        Win.text(left+10,y+10,32,32,11,ICONS,if on { INK } else { WHITE },1,if on { "\u{f8ae}" } else { "\u{f5b0}" })
+        Win.text(left+54,y+6,inner-100,22,14,MEDIUM,WHITE,0,a.lib.songs[i].takes[j].name)
+        Win.text(left+54,y+27,inner-100,19,12,REGULAR,MUTED,0,"${timecode(std.num.max(0,a.lib.songs[i].takes[j].length-a.lib.songs[i].takes[j].lead))}${if a.duration>0 { " · từ ${timecode(std.num.max(0,a.lib.songs[i].takes[j].at+a.lib.songs[i].takes[j].lead))}" } else { "" }}")
+        ghost(TAKE_MENU+j.to_i32(),left+inner-38,y+11,30,30,TILE,MUTED,"\u{e712}",14)
+    }
+    Win.pane_end(4,PAPER)
+}

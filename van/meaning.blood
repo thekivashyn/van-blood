@@ -1,0 +1,191 @@
+namespace van
+// Words that keep the same company in subtitles, poems and proverbs have similar meanings.
+// Each one owns a direction in a space of 48 dimensions, packed into 12 bytes: byte k picks
+// an entry of book k, and the 12 entries add up to the direction.
+const DIMS:u64 = 48
+const PACKED:u64 = 12
+
+fn add_meaning(b:Bank,codes:u64,i:u64,weight:f64,mut sum:Vec<f64>) {
+    let one=Vec.filled(DIMS,0.0f64)
+    let books=b.at[BOOKS]
+    for k in 0..PACKED {
+        let row=books+(k*256+b.raw[codes+i*PACKED+k].to_u64())*DIMS
+        for d in 0..DIMS { one[d]+=signed(b.raw[row+d]) }
+    }
+    let size=length_of(one)
+    if size>0.0 { for d in 0..DIMS { sum[d]+=one[d]*weight/size } }
+}
+fn signed(x:u8) -> f64 { if x<128 { x.to_f64() } else { x.to_f64()-256.0 } }
+fn length_of(v:Vec<f64>) -> f64 {
+    let s=0.0f64
+    for x in v { s+=x*x }
+    s.sqrt()
+}
+fn find_phrase(b:Bank,ids:Vec<u64>,at:u64,n:u64) -> u64 {
+    for k in at..at+n { if ids[k]==NONE { return NONE } }
+    let part=part_of(n)
+    let r=byte_at(b,SOUND,ids[at+n-1])
+    for i in long_at(b,part+1,r)..long_at(b,part+1,r+1) {
+        let k=n
+        while k>0 && short_at(b,part,i*n+k-1)==ids[at+k-1] { k-=1 }
+        if k==0 { return i }
+    }
+    NONE
+}
+// The longest known groups of a line count, and rare ones count more.
+fn read_line(b:Bank,line:str,share:f64,mut sum:Vec<f64>) -> Vec<u64> {
+    let ids=Vec.new<u64>()
+    for w in words(line) {
+        let one=hear_syllable(b,std.text.lower(w))
+        ids.push(if one is .Some(s) { s.id } else { NONE })
+    }
+    let at=0u64
+    while at<ids.len() {
+        let n=std.num.min(4,ids.len()-at)
+        while n>1 {
+            let i=find_phrase(b,ids,at,n)
+            if i<NONE {
+                let part=part_of(n)
+                let weight=byte_at(b,part+PHRASE_WEIGHT,i).to_f64()/204.0-0.12
+                if weight>0.0 { add_meaning(b,b.at[part+PHRASE_CODES],i,weight*share,mut sum) }
+                break
+            }
+            n-=1
+        }
+        if n==1 && ids[at]<NONE && byte_at(b,SIZE,ids[at])>0 {
+            let weight=byte_at(b,WEIGHT,ids[at]).to_f64()/255.0-0.12
+            if weight>0.0 { add_meaning(b,b.at[CODES],ids[at],weight*share,mut sum) }
+        }
+        at+=n
+    }
+    move ids
+}
+// How well every packed direction agrees with the sum, in thousandths before division by its size.
+fn agreement(b:Bank,sum:Vec<f64>) -> Vec<i32> {
+    let table=Vec.with_capacity<i32>(PACKED*256)
+    let size=length_of(sum)
+    let unit=if size>0.0 { 200000000.0/(size*long_at(b,0,5).to_f64()) } else { 0.0 }
+    for k in 0..PACKED*256 {
+        let row=b.at[BOOKS]+k*DIMS
+        let dot=0.0f64
+        for d in 0..DIMS { dot+=signed(b.raw[row+d])*sum[d] }
+        table.push((dot*unit).round().to_i32())
+    }
+    move table
+}
+// Meaning first, then how common and how telling the words are. All in thousandths.
+fn rate(table:Vec<i32>,codes:[u8],size:u8,level:u8,weight:u8,by_level:i32,by_weight:i32) -> i32 {
+    let extra=level.to_i32()*by_level/255+std.num.min(weight.to_i32(),130)*by_weight/130
+    if size==0 { return extra }
+    let s=0i32
+    let k=0u64
+    for c in codes { s+=table[k+c.to_u64()]; k+=256 }
+    s/size.to_i32()+extra
+}
+// Keep the best ones, but use every pair of neighbouring syllables only once.
+fn spread(b:Bank,mut found:Vec<u64>,most:u64,mut seen:Vec<u64>,mut h:Hits) {
+    found.sort_unstable_by({ (x:u64,y:u64) -> std.Ordering => y.cmp(x) })
+    let taken=0u64
+    for f in found {
+        if taken==most { break }
+        let item=f%1048576
+        let table=item/65536
+        let ids=Vec.new<u64>()
+        if table==1 { ids.push(item%65536) }
+        else { for k in 0..table { let id=short_at(b,part_of(table),item%65536*table+k); if id<NONE { ids.push(id) } } }
+        let fresh=ids.len()>1 || !seen.contains(ids[0])
+        for k in 1..ids.len() { if seen.contains(ids[k-1]*65536+ids[k]+65536) { fresh=false } }
+        if !fresh { continue }
+        if ids.len()==1 { seen.push(ids[0]) }
+        for k in 1..ids.len() { seen.push(ids[k-1]*65536+ids[k]+65536) }
+        h.items.push(item)
+        taken+=1
+    }
+}
+fn gather(b:Bank,table:Vec<i32>,rhyme:u64,less:i32,want:Heard,filter:i32,mut out:Vec<u64>) {
+    let sizes=b.at[SIZE]
+    for i in long_at(b,WORDS+1,rhyme)..long_at(b,WORDS+1,rhyme+1) {
+        let id=short_at(b,WORDS,i)
+        let mark=byte_at(b,TONE,id)
+        if mark&32>0 || id==want.id || !fits(mark&7,want.tone,filter) { continue }
+        let c=b.at[CODES]+id*PACKED
+        let s=rate(table,b.raw[c..c+PACKED],b.raw[sizes+id],b.raw[b.at[LEVEL]+id],b.raw[b.at[WEIGHT]+id],420,220)-120-less
+        out.push((s+4000).to_u64()*1048576+65536+id)
+    }
+    for n in [2u64,3,4,8] {
+        let part=part_of(n)
+        for i in long_at(b,part+1,rhyme)..long_at(b,part+1,rhyme+1) {
+            let last=short_at(b,part,i*n+n-1)
+            if last==want.id || !fits(byte_at(b,TONE,last)&7,want.tone,filter) { continue }
+            let c=b.at[part+PHRASE_CODES]+i*PACKED
+            let s=rate(table,b.raw[c..c+PACKED],b.raw[b.at[part+PHRASE_SIZE]+i],b.raw[b.at[part+RANK]+i],b.raw[b.at[part+PHRASE_WEIGHT]+i],420,220)-less
+            out.push((s+4000).to_u64()*1048576+n*65536+i)
+        }
+    }
+}
+// Everything in the bank that has to do with the lines, whether it rhymes or not.
+fn related(b:Bank,table:Vec<i32>,mut out:Vec<u64>) {
+    let scores=Vec.with_capacity<u64>(80000)
+    let steps=Vec.filled(1024,0u64)
+    for id in 0..count_of(b,SYLLABLES) {
+        if byte_at(b,TONE,id)&48!=16 { continue }
+        let c=b.at[CODES]+id*PACKED
+        let s=rate(table,b.raw[c..c+PACKED],b.raw[b.at[SIZE]+id],b.raw[b.at[LEVEL]+id],b.raw[b.at[WEIGHT]+id],200,200)-80
+        scores.push((s+4000).to_u64()*1048576+65536+id)
+    }
+    for n in [2u64,3,4] {
+        let part=part_of(n)
+        let codes=b.at[part+PHRASE_CODES]
+        let sizes=b.at[part+PHRASE_SIZE]
+        let ranks=b.at[part+RANK]
+        let weights=b.at[part+PHRASE_WEIGHT]
+        for i in 0..long_at(b,part+1,count_of(b,part+1)) {
+            let c=codes+i*PACKED
+            let s=rate(table,b.raw[c..c+PACKED],b.raw[sizes+i],b.raw[ranks+i],b.raw[weights+i],200,200)
+            scores.push((s+4000).to_u64()*1048576+n*65536+i)
+        }
+    }
+    // Only the best few hundred are worth sorting.
+    for s in scores { steps[std.num.min(s/1048576/8,1023)]+=1 }
+    let least=1023u64
+    let n=steps[least]
+    while least>0 && n<300 { least-=1; n+=steps[least] }
+    for s in scores { if s/1048576/8>=least { out.push(s) } }
+}
+fn by_meaning(b:Bank,tail:Vec<Heard>,lines:Vec<str>,filter:i32) -> Hits {
+    let h=Hits {}
+    let sum=Vec.filled(DIMS,0.0f64)
+    let seen=Vec.new<u64>()
+    let share=1.0f64
+    for line in lines {
+        let ids=read_line(b,line,share,mut sum)
+        if share==1.0 {
+            for id in ids { if id<NONE { seen.push(id) } }
+            for k in 1..ids.len() { if ids[k-1]<NONE && ids[k]<NONE { seen.push(ids[k-1]*65536+ids[k]+65536) } }
+        }
+        share*=0.5
+    }
+    if length_of(sum)==0.0 { return h }
+    let table=agreement(b,sum)
+    if !tail.is_empty() {
+        let want=tail[tail.len()-1].clone()
+        let name=text_at(b,RHYMES,want.rhyme)
+        let found=Vec.new<u64>()
+        begin(mut h,"Vần “$name” mà hợp ý",0,EXACT)
+        gather(b,table,want.rhyme,0,want,filter,mut found)
+        spread(b,mut found,48,mut seen,mut h)
+        found.clear()
+        begin(mut h,"Gần vần mà hợp ý",0,CLOSE)
+        for r in 0..count_of(b,RHYMES) {
+            let near=close_to(b,want.rhyme,r)
+            if near==2 || near==3 { gather(b,table,r,(3-near).to_i32()*90,want,filter,mut found) }
+        }
+        spread(b,mut found,24,mut seen,mut h)
+    }
+    let found=Vec.new<u64>()
+    begin(mut h,"Cùng ý, không cần vần",0,OTHER)
+    related(b,table,mut found)
+    spread(b,mut found,48,mut seen,mut h)
+    end(mut h)
+    h
+}
