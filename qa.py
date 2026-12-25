@@ -559,8 +559,10 @@ def test_code_by_hand(exe):
     a.wait(lambda:a.offers('SETTLE_IN'),'the offer of an icon'); a.again(); assert not a.asks() and a.spot('SIDEBAR'); a.wait(lambda:a.offers('HELP'),'the hint about Tab'); a.close()
 @secret
 def test_code_by_mouse_and_clipboard(exe):
-    _,(code,_),_,_=kept_codes(); a=asking(exe); copied(a,'Chào bạn'); a.click('PASTE'); time.sleep(.3); assert a.asks()
-    copied(a,f'Mã VẦN của bạn: {code}\nMở VẦN rồi dán mã này vào là viết được luôn.'); a.click('PASTE'); opens(a); a.close()
+    codes,(code,_),_,_=kept_codes(); a=asking(exe); copied(a,'Chào bạn'); a.click('PASTE'); time.sleep(.3); assert a.asks()
+    copied(a,codes.MESSAGE.replace('{mã}',code)); a.click('PASTE'); opens(a); a.close()
+    # The message has a link as well, as soon as there is something to download.
+    e=asking(exe); copied(e,codes.WITH_LINK.replace('{mã}',code).replace('{link}',updates.link())); g.PostMessage(e.w,c.WM_SETFOCUS,0,0); opens(e); e.close()
     # Coming back from the chat with the message copied is enough.
     b=asking(exe); copied(b,f'Mã đây nè: {code.lower()} nha'); g.PostMessage(b.w,c.WM_SETFOCUS,0,0); opens(b); b.close()
     d=asking(exe); copied(d,code.replace('-',' ')); d.key('V',BEAT,ctrl=1); opens(d); d.close()

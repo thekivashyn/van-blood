@@ -12,7 +12,8 @@ People who use VẦN are addressed as "bạn". This repository is public: nothin
 - `python -X utf8 firstrun.py [X.exe] [older.exe]`: three first-time users and one who updates from the release before,
   without test mode, on a desktop nobody sees. 15 s.
 - `python -X utf8 release.py [0.9.1]`: number, build, all tests, signature, secret check, Defender, into `release/`.
-- `python -X utf8 release.py --soat`: does the next push carry anything secret? Run it before every push.
+- `python -X utf8 release.py --soat`: does the next push carry anything secret? Run it before every push. A local hook
+  (`.git/hooks/pre-push`, not part of a clone) does so by itself: `exec python -X utf8 release.py --soat`.
 - `python -X utf8 updates.py`: what people get now. `publish` gives everybody the newest package. That cannot be taken
   back, so it is the owner's own click in the window of `codes.py`, unless they ask for it.
 - `python codes.py`: that window, which also hands out codes. `new`, `give`, `check`, `stats` work without it.
@@ -23,7 +24,8 @@ People who use VẦN are addressed as "bạn". This repository is public: nothin
 1. Change code, add tests (`*_tests.blood` for logic, a `test_…` in qa.py for behaviour).
 2. Write a section in CHANGELOG.md and what users notice in `news()` in `van/about.blood`, at most eight lines.
 3. `release.py X.Y.Z`. It stops when anything is missing. Look at the result before telling the owner it is done.
-4. Commit and push the source, so that the release on GitHub gets the right one. Then the owner publishes.
+4. Commit and push the source (branch `dev` of github.com/thekivashyn/van-blood), so that the release on GitHub gets the
+   right one. Then the owner publishes.
 
 ## Rules that keep people's VẦN working
 
