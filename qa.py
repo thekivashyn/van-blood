@@ -4,6 +4,7 @@ Nothing appears on the desktop, nothing sounds, and neither the clipboard, the m
 real songs are touched. A test that fails leaves its folder and a picture in qa-data."""
 import os,sys,ctypes,datetime,socket,urllib.error,winreg,subprocess,time,json,tempfile,shutil,wave,array,math,threading,unicodedata,io
 from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
 from pathlib import Path
 base=Path(__file__).resolve().parent
 py=base/'.tools/py'
@@ -77,10 +78,10 @@ class App:
         h=s.field(i); n=g.SendMessage(h,c.WM_GETTEXTLENGTH,0,0)+2; b=ctypes.create_unicode_buffer(n)
         u.SendMessageW(h,c.WM_GETTEXT,n,ctypes.addressof(b)); return b.value.replace('\r\n','\n').replace('\r','\n')
     def saved(s):
-        """What the file says. Windows may keep it to itself for some seconds while it takes the place of the old one."""
+        """What the file says, None for what is not in it yet. Windows may keep it to itself for some seconds while it takes the place of the old one."""
         end=time.time()+10
         while True:
-            try: return json.loads(s.store.read_text(encoding='utf-8'))
+            try: return defaultdict(lambda:None,json.loads(s.store.read_text(encoding='utf-8')))
             except (ValueError,OSError):
                 if time.time()>end: raise
                 time.sleep(.03)
